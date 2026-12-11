@@ -695,7 +695,7 @@ function startRoom() {
         await say([{ who: 'Ayla', text: 'Penteadeira da vovó... um pouquinho de perfume atrás da orelha. Cheiro de encontro bom. 🌸' }]);
         sparkleAt(.73 * sc.w, .48 * sc.h); roomDone.penteadeira = true; checkRoom(); addHearts(1);
       } },
-    { x: .315 * sc.w, y: .50 * sc.h, r: 60, label: 'Escolher a roupa', when: () => !roomDone.guarda,
+    { x: .315 * sc.w, y: .50 * sc.h, r: 80, label: 'Escolher a roupa', when: () => !roomDone.guarda,
       action: async () => {
         await say([
           { who: 'Ayla', text: 'Tomara-que-caia, gargantilha brilhante, e as rosas no ombro à mostra. 🌹 Ele vai derreter.', choices: [
@@ -733,7 +733,7 @@ async function cutscene(t1, t2) {
   await fadeTo(async () => {
     scene = null; showGameUI(false);
     document.body.insertAdjacentHTML('beforeend',
-      `<div id="cst" style="position:fixed;inset:0;z-index:59;background:#0d0714;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center">
+      `<div id="cst" style="position:fixed;inset:0;z-index:61;background:#0d0714;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center">
         <div style="color:#ff5d8f;font-weight:900;font-size:clamp(22px,6vw,38px);text-shadow:0 0 24px rgba(255,93,143,.7)">${t1}</div>
         <div style="color:#ffd9e6;font-weight:600;font-size:clamp(14px,4vw,19px);margin-top:18px;max-width:560px;line-height:1.5">${t2}</div>
         <button id="cstGo" style="margin-top:34px;pointer-events:auto" class="mbtn small">continuar ▶</button>
@@ -1151,6 +1151,7 @@ function checkBar() {
   else { setObjective('Fase 6 · Riviera Bar', 'Noite perfeita! Saiam pela porta lateral ✨'); jingle(); }
 }
 </script>
+<script>
 // ================= FASE 7: LOJA DE DOCES =================
 let f7 = null;
 function startCandy() {
@@ -1159,7 +1160,7 @@ function startCandy() {
     w: 1280, h: 960, z: .92,
     colliders: [
       { x: 0, y: 0, w: 1280, h: 260 },
-      { x: 280, y: 700, w: 720, h: 260 },
+      { x: 280, y: 700, w: 720, h: 90 },
       { x: 0, y: 260, w: 150, h: 700 }, { x: 1130, y: 260, w: 150, h: 700 }
     ],
     drawFn(c, t) {
@@ -1601,13 +1602,13 @@ async function startPhase(n) {
       showGameUI(true); $('phoneBtn').classList.remove('hidden');
       setObjective('Fase 2 · Conversas', 'Toque no celular 💬 e converse (0/3)');
     } else if (n === 3) {
-      startRoom();
+      showGameUI(true); startRoom();
     } else if (n === 4) {
       showGameUI(true); startDrive(); return;
     } else if (n === 5) {
-      startHouse();
+      showGameUI(true); startHouse();
     } else if (n === 6) {
-      startBarExt();
+      showGameUI(true); startBarExt();
     } else if (n === 7) {
       enterScene(sceneFacade('doces', () => startCandy()), 'pedro', 140, 610, 'right');
       showGameUI(true);
