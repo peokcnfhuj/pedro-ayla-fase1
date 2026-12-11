@@ -62,6 +62,10 @@
     background:#ffd94a;color:#1d0a14;font-size:30px;border:3px solid #000;box-shadow:0 4px 0 #8a6d00;
     display:none;align-items:center;justify-content:center;padding:0;margin:0}
   #btnAct.show{display:flex}
+  #btnEntrar{position:absolute;right:16px;bottom:108px;min-width:118px;height:56px;border-radius:28px;
+    background:#ff7fb5;color:#1d0a14;font-size:22px;letter-spacing:1px;border:3px solid #000;
+    box-shadow:0 5px 0 #7d1f2d;display:none;align-items:center;justify-content:center;padding:0 22px;margin:0;z-index:6}
+  #btnEntrar.show{display:flex}
   #dlg{position:absolute;left:50%;transform:translateX(-50%);bottom:150px;width:min(94%,560px);
     background:rgba(255,248,236,.96);border:3px solid #a01e3c;border-radius:12px;padding:10px 12px;
     text-align:left;display:none;z-index:5}
@@ -148,6 +152,7 @@
       <div id="hint"></div>
       <div id="dlg"><div class="who" id="dlgWho"></div><div class="txt" id="dlgTxt"></div><div class="next">toque / E para continuar ▸</div></div>
       <div id="pad"><div id="knob"></div></div>
+      <button id="btnEntrar">Entrar</button>
       <button id="btnAct">✋</button>
     </div>
   </section>
@@ -328,7 +333,7 @@ function show(id){
   const el=$(id); if(el) el.classList.add('on');
   S.section=id.replace('scr-','');
   if(id==='scr-play') resizeCanvas();
-  $('btnAct').classList.remove('show'); hideDlg(); hideHint();
+  $('btnAct').classList.remove('show'); $('btnEntrar').classList.remove('show'); hideDlg(); hideHint();
   window.scrollTo(0,0);
 }
 function loop(fn){ cancelAnimationFrame(rafId);
@@ -398,6 +403,7 @@ function inputVec(){
 }
 function doAct(){ if(S.section==='play' && typeof window.__act==='function') window.__act(); }
 $('btnAct').addEventListener('click',doAct);
+$('btnEntrar').addEventListener('click',doAct);
 $('btnSom').addEventListener('click',()=>{ S.som=!S.som; $('btnSom').textContent=S.som?'♪':'✕'; if(S.som) sndClick(); });
 $('btnPausa').addEventListener('click',()=>{ S.paused=!S.paused; $('btnPausa').textContent=S.paused?'▶':'II';
   hint(S.paused?'Pausado — toque em ▶ para continuar':'',2000); });
@@ -504,13 +510,32 @@ function walkerImg(who,dir,frame){
   const set=SPR[who]; const d=dir==='left'?'right':dir;
   return set[d][frame];
 }
+const WALK_CACHE={};
+/* Correção 11/12 (teste do dono): nos 2 frames da folha as pernas vêm quase
+   na mesma pose — os braços balançam, mas os pés parecem parados. No frame 1
+   as pernas (abaixo de 65% da altura) são espelhadas, trocando o pé da
+   frente a cada passo, nas 4 direções, sem mexer no tronco/braços. */
+function walkerCanvas(who,dir,frame,im){
+  if(!frame) return im;
+  const key=who+'-'+dir+'-'+frame;
+  if(WALK_CACHE[key]) return WALK_CACHE[key];
+  const c=document.createElement('canvas');
+  c.width=im.naturalWidth; c.height=im.naturalHeight;
+  const g=c.getContext('2d'); g.imageSmoothingEnabled=true;
+  const sy=Math.round(c.height*0.65);
+  g.drawImage(im,0,0,c.width,sy,0,0,c.width,sy);
+  g.save(); g.translate(c.width,0); g.scale(-1,1);
+  g.drawImage(im,0,sy,c.width,c.height-sy,0,sy,c.width,c.height-sy);
+  g.restore();
+  return WALK_CACHE[key]=c;
+}
 function drawWalker(who,x,y,dir,frame,scale){
   shadow(x+8,y+20,10);
   const im=imgReady('spr:'+who+'-'+dir+'-'+frame);
   if(im){ /* sprite do Gemini: Pedro um pouco mais alto que a Ayla, pés em y+20 */
     const h=(who==='pedro'?36:33)*(scale||1), w=h*im.naturalWidth/im.naturalHeight;
     ctx.save(); ctx.imageSmoothingEnabled=true;
-    ctx.drawImage(im,Math.round(x+8-w/2),Math.round(y+20-h),Math.round(w),h);
+    ctx.drawImage(walkerCanvas(who,dir,frame,im),Math.round(x+8-w/2),Math.round(y+20-h),Math.round(w),h);
     ctx.restore(); return;
   }
   const img=walkerImg(who,dir,frame);
@@ -1134,10 +1159,13 @@ function tickWalk(t){
   (SC.actors||[]).forEach(a=>a(SC.t));
   drawWalker('pedro',P.x,P.y,P.dir,P.frame);
   camReset();
-  if(dlgOpen){ window.__act=()=>nextDlg(); $('btnAct').classList.remove('show'); hideHint(); }
+  if(dlgOpen){ window.__act=()=>nextDlg(); $('btnAct').classList.remove('show');
+    $('btnEntrar').classList.remove('show'); hideHint(); }
   else if(nearPt){ $('btnAct').classList.add('show'); hint(nearPt.label);
+    $('btnEntrar').classList.toggle('show',!!nearPt.entrar);
     window.__act=()=>nearPt.fn(); }
-  else { $('btnAct').classList.remove('show'); hideHint(); window.__act=null; }
+  else { $('btnAct').classList.remove('show'); $('btnEntrar').classList.remove('show');
+    hideHint(); window.__act=null; }
 }
 
 /* ---------- chat (Instagram) ---------- */
@@ -1198,12 +1226,12 @@ function startFase(n){ S.fase=n; S.paused=false;
 
 /* ----- FASE 1 · LAN HOUSE ----- */
 function startFase1(){
-  walkScene({ bg:bgLanhouseExt(), px:240, py:240, dir:'up', bounds:[20,460,170,252],
+  walkScene({ bg:bgLanhouseExt(), px:240, py:240, dir:'up', bounds:[20,460,196,252],
     obj:'Fase 1/8 — Lan house: entre na lan house',
     elementos:[ {key:'arvore2',x:70,y:222,anim:'sway'}, {key:'placaRua',x:150,y:226},
                 {key:'lixeira',x:330,y:228}, {key:'bicicleta',x:398,y:230},
                 {key:'passaros',x:240,y:86,anim:'fly'} ],
-    points:[{x:240,y:180,r:36,label:'Entrar na lan house',done:false,fn(){
+    points:[{x:240,y:208,r:46,entrar:true,label:'Entrar na lan house',done:false,fn(){
       this.done=true;
       sayAll([{who:'Pedro',text:'A lan house está aberta. Vou entrar.'}],()=>interiorFase1());
     }}]});
@@ -1359,7 +1387,7 @@ function startFase4(){ S.fase=4; startDrive(); }
 /* ----- FASE 5 · CASA DA AYLA ----- */
 function startFase5(){
   let elaSaiu=false;
-  walkScene({ bg:bgCasa(), px:240, py:248, dir:'up', bounds:[20,460,182,252],
+  walkScene({ bg:bgCasa(), px:240, py:248, dir:'up', bounds:[20,460,190,252],
     obj:'Fase 5/8 — Casa da Ayla: bata na porta',
     /* jardim em camadas (ordem 11/12 03:58): fundo + elementos + personagens */
     elementos:[ {key:'arvore1',x:64,y:214,anim:'sway'}, {key:'arvore3',x:428,y:212,anim:'sway'},
@@ -1371,7 +1399,7 @@ function startFase5(){
                 {key:'passaros',x:240,y:64,anim:'fly'}, {key:'balaoCoracao',x:430,y:120,anim:'bob'} ],
     actors:[(t)=>{ if(elaSaiu) drawWalker('ayla',256,178,'down',0); }],
     points:[
-      {x:240,y:186,r:32,label:'Bater na porta',done:false,fn(){
+      {x:240,y:198,r:46,entrar:true,label:'Bater na porta',done:false,fn(){
         this.done=true; sndClick();
         sayAll([{who:'Pedro',text:'Toc, toc...'},
                 {who:'Ayla',text:'Já vou! ♥'}],()=>{
@@ -1391,13 +1419,13 @@ function startFase5(){
 
 /* ----- FASE 6 · RIVIERA BAR ----- */
 function startFase6(){
-  walkScene({ bg:bgRivieraExt(), px:200, py:214, dir:'up', bounds:[20,460,170,252],
+  walkScene({ bg:bgRivieraExt(), px:200, py:228, dir:'up', bounds:[20,460,202,252],
     obj:'Fase 6/8 — Riviera Bar: chegando na porta',
     elementos:[ {key:'lampiao',x:60,y:218,anim:'flicker'}, {key:'arvore1',x:430,y:216,anim:'sway'},
                 {key:'vasoFlores',x:168,y:232}, {key:'bicicleta',x:110,y:240},
                 {key:'lixeira',x:368,y:234} ],
-    actors:[(t)=>{ drawWalker('ayla',300,196,'down',0); }],
-    points:[{x:240,y:180,r:36,label:'Entrar no Riviera',done:false,fn(){
+    actors:[(t)=>{ drawWalker('ayla',300,206,'down',0); }],
+    points:[{x:240,y:214,r:46,entrar:true,label:'Entrar no Riviera',done:false,fn(){
       this.done=true;
       sayAll([{who:'Pedro',text:'Chegamos! O Riviera, olha o neon...'},
               {who:'Ayla',text:'Que lugar lindo! Vamos entrar?'}],()=>interiorFase6());
@@ -1467,11 +1495,11 @@ function interiorFase6(){
 
 /* ----- FASE 7 · LOJA DE DOCES ----- */
 function startFase7(){
-  walkScene({ bg:bgDocesExt(), px:240, py:240, dir:'up', bounds:[20,460,170,252],
+  walkScene({ bg:bgDocesExt(), px:240, py:240, dir:'up', bounds:[20,460,206,252],
     obj:'Fase 7/8 — Loja de doces: entre na loja',
     elementos:[ {key:'vasoFlores',x:150,y:234}, {key:'bicicleta',x:386,y:240},
                 {key:'balaoCoracao',x:330,y:110,anim:'bob'} ],
-    points:[{x:240,y:180,r:36,label:'Entrar na loja de doces',done:false,fn(){
+    points:[{x:240,y:216,r:46,entrar:true,label:'Entrar na loja de doces',done:false,fn(){
       this.done=true;
       sayAll([{who:'Pedro',text:'A loja de doces... a cesta dela vai sair daqui.'}],()=>interiorFase7());
     }}]});
@@ -1541,12 +1569,12 @@ function montarCesta(){
 
 /* ----- FASE 8 · FLORICULTURA ----- */
 function startFase8(){
-  walkScene({ bg:bgFloresExt(), px:240, py:240, dir:'up', bounds:[20,460,170,252],
+  walkScene({ bg:bgFloresExt(), px:240, py:240, dir:'up', bounds:[20,460,214,252],
     obj:'Fase 8/8 — Floricultura: entre na floricultura',
     elementos:[ {key:'arbusto',x:78,y:224,anim:'sway'}, {key:'floresSoltas',x:150,y:240},
                 {key:'vasoFlores',x:352,y:236}, {key:'bicicleta',x:420,y:242},
                 {key:'borboletas',x:240,y:104,anim:'flutter'}, {key:'gato',x:112,y:250,anim:'breathe'} ],
-    points:[{x:240,y:180,r:36,label:'Entrar na floricultura',done:false,fn(){
+    points:[{x:240,y:224,r:46,entrar:true,label:'Entrar na floricultura',done:false,fn(){
       this.done=true;
       sayAll([{who:'Pedro',text:'A floricultura. O buquê dela vai sair daqui.'}],()=>interiorFase8());
     }}]});
