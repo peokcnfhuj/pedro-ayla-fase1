@@ -226,11 +226,19 @@ const VW=480, VH=270;
    top-down), respeitando os limites/centralização do mundo. */
 const CAM={zoom:1, x:0, y:0, viewW:VW, viewH:VH};
 const VIEW_H_RETRATO=270, VIEW_H_PAISAGEM=270; // encaixa exato no mundo: sem rebarba
+let DPR_CAP=2, _ftAcc=0, _ftN=0, _ftCool=0;
+function adaptRes(frameMs){
+  if(!(frameMs>0)||frameMs>200) return;
+  _ftAcc+=frameMs; _ftN++; if(_ftCool>0) _ftCool--;
+  if(_ftN>=30){ const avg=_ftAcc/_ftN; _ftAcc=0; _ftN=0;
+    if(avg>24&&DPR_CAP>1.2&&_ftCool<=0){ DPR_CAP=Math.max(1.2,DPR_CAP-0.25); _ftCool=30; resizeCanvas(); }
+    else if(avg<13.5&&DPR_CAP<2&&_ftCool<=0){ DPR_CAP=Math.min(2,DPR_CAP+0.25); _ftCool=240; resizeCanvas(); } }
+}
 function resizeCanvas(){
   const st=$('stage'); if(!st) return;
   const w=st.clientWidth, h=st.clientHeight;
   if(!w||!h) return; // seção escondida: mantém o tamanho anterior
-  const dpr=Math.min(2,Math.max(1.15,Math.min(window.devicePixelRatio||1,Math.sqrt(1500000/(w*h)))));
+  const dpr=Math.min(DPR_CAP,Math.max(1,Math.min(window.devicePixelRatio||1,Math.sqrt(1500000/(w*h)))));
   cv.width=Math.max(320,Math.round(w*dpr));
   cv.height=Math.max(240,Math.round(h*dpr));
   ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
@@ -251,7 +259,14 @@ function camApply(){ ctx.setTransform(CAM.zoom,0,0,CAM.zoom,-CAM.x*CAM.zoom,-CAM
 function drawSceneBg(bg){
   ctx.save(); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
   ctx.fillStyle='#171021'; ctx.fillRect(CAM.x-2,CAM.y-2,CAM.viewW+4,CAM.viewH+4);
-  ctx.drawImage(bg,0,0,VW,VH);
+  /* só a faixa visível da câmera (fluido 12/12): em retrato a vista tem
+     ~135 unidades, mas o fundo inteiro (480) era rasterizado ampliado a
+     cada frame — 3,5x a tela. Mesma imagem, mesma qualidade, menos pixels. */
+  const bw=bg.width||VW, bh=bg.height||VH;
+  const x0=Math.max(0,CAM.x), y0=Math.max(0,CAM.y);
+  const x1=Math.min(VW,CAM.x+CAM.viewW), y1=Math.min(VH,CAM.y+CAM.viewH);
+  if(x1>x0&&y1>y0)
+    ctx.drawImage(bg,x0/VW*bw,y0/VH*bh,(x1-x0)/VW*bw,(y1-y0)/VH*bh,x0,y0,x1-x0,y1-y0);
   ctx.restore();
 }
 function camReset(){ ctx.setTransform(1,0,0,1,0,0); }
@@ -336,18 +351,22 @@ const sndStep=()=>beep(220,.03,'square',0.015);
 const sndClick=()=>beep(440,.05);
 
 /* ---------- seções ---------- */
-let rafId=0;
+let rafId=0, loopGen=0;
 function show(id){
-  cancelAnimationFrame(rafId); rafId=0;
+  loopGen++; cancelAnimationFrame(rafId); rafId=0;
   document.querySelectorAll('#app > section').forEach(s=>s.classList.remove('on'));
   const el=$(id); if(el) el.classList.add('on');
   S.section=id.replace('scr-','');
   if(id==='scr-play') resizeCanvas();
   $('btnAct').classList.remove('show'); $('btnEntrar').classList.remove('show'); hideDlg(); hideHint();
+  if(typeof clearInput==='function'&&typeof joy!=='undefined') clearInput();
   window.scrollTo(0,0);
 }
-function loop(fn){ cancelAnimationFrame(rafId);
-  const step=t=>{ if(fn(t)===false) return; rafId=requestAnimationFrame(step); };
+function loop(fn){ const gen=++loopGen; cancelAnimationFrame(rafId);
+  const step=t=>{ if(gen!==loopGen) return;
+    if(fn(t)===false) return;
+    if(gen!==loopGen) return; // fn trocou de cena e criou outro loop
+    rafId=requestAnimationFrame(step); };
   rafId=requestAnimationFrame(step); }
 
 /* ---------- HUD ---------- */
@@ -355,9 +374,13 @@ function hud(obj){
   $('hudHearts').textContent='♥ '+S.hearts;
   $('hudObj').textContent=obj||('Fase '+S.fase+'/'+CONFIG.totalFases);
 }
-function hint(txt,ms){ const h=$('hint'); if(!txt){h.style.display='none';return;}
-  h.textContent=txt; h.style.display='block'; if(ms) setTimeout(()=>{h.style.display='none';},ms); }
-function hideHint(){ $('hint').style.display='none'; }
+let _hintTxt=null,_hintTimer=0;
+function hint(txt,ms){ const h=$('hint');
+  if(!txt){ if(_hintTxt!==null){ _hintTxt=null; h.style.display='none'; } return; }
+  if(_hintTxt!==txt){ _hintTxt=txt; h.textContent=txt; h.style.display='block'; }
+  if(ms){ clearTimeout(_hintTimer);
+    _hintTimer=setTimeout(()=>{ _hintTxt=null; h.style.display='none'; },ms); } }
+function hideHint(){ hint(null); }
 
 /* ---------- diálogo ---------- */
 function say(who,text,cb){ S.dlgQ.push({who,text}); if(cb) S.dlgCb=cb; nextDlg(); }
@@ -383,7 +406,8 @@ $('stage').addEventListener('click',e=>{
   if($('dlg').style.display==='block' && !e.target.closest('#pad,#btnAct,#btnEntrar,#dlg')) dlgAdvance(); });
 
 /* ---------- modal ---------- */
-function openModal(html){ $('modalCard').innerHTML=html; $('modal').classList.add('on'); }
+function openModal(html){ if(typeof clearInput==='function') clearInput();
+  $('modalCard').innerHTML=html; $('modal').classList.add('on'); }
 function closeModal(){ $('modal').classList.remove('on'); $('modalCard').innerHTML=''; }
 /* toque fora do modal NÃO fecha: fechar sem querer travava a fase (bug 11/12) */
 
@@ -404,6 +428,9 @@ function padMove(e){
   knob.style.left=(34+dx*32)+'px'; knob.style.top=(34+dy*32)+'px';
 }
 function padEnd(){ joy.x=0; joy.y=0; joy.active=false; knob.style.left='34px'; knob.style.top='34px'; }
+function clearInput(){ padEnd(); for(const k in keys) keys[k]=false; }
+addEventListener('blur',clearInput);
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) clearInput(); });
 pad.addEventListener('pointerdown',e=>{ pad.setPointerCapture(e.pointerId); padMove(e); });
 pad.addEventListener('pointermove',e=>{ if(joy.active) padMove(e); });
 pad.addEventListener('pointerup',padEnd); pad.addEventListener('pointercancel',padEnd);
@@ -742,12 +769,24 @@ function drawNPC(x,y,dir,shirt,skin,flip){
 }
 
 /* ---------- carro (top-down, desenhado em pixels) ---------- */
-function drawCar(x,y,ang,cor,scale){
+const _carCache={};
+function carSprite(cor){
   const im=imgReady('carro:'+(cor||'cinza'))||imgReady('obj:carro');
-  if(im){ ctx.save(); ctx.translate(Math.round(x),Math.round(y)); ctx.rotate(ang||0);
-    shadow(0,5,18); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
-    const h=56*(scale||1),w=h*im.naturalWidth/im.naturalHeight;
-    ctx.drawImage(im,-w/2,-h/2,w,h); ctx.restore(); return; }
+  if(!im) return null;
+  const key=cor||'cinza';
+  if(_carCache[key]) return _carCache[key];
+  const h=280, w=Math.round(h*im.naturalWidth/im.naturalHeight);
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d'); g.imageSmoothingEnabled=true; g.imageSmoothingQuality='high';
+  g.drawImage(im,0,0,w,h);
+  return _carCache[key]={c,ar:im.naturalWidth/im.naturalHeight};
+}
+function drawCar(x,y,ang,cor,scale){
+  const spr=carSprite(cor);
+  if(spr){ ctx.save(); ctx.translate(Math.round(x),Math.round(y)); ctx.rotate(ang||0);
+    shadow(0,5,18); ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='medium';
+    const h=56*(scale||1),w=h*spr.ar;
+    ctx.drawImage(spr.c,-w/2,-h/2,w,h); ctx.restore(); return; }
   ctx.save(); ctx.translate(Math.round(x),Math.round(y)); ctx.rotate(ang||0);
   shadow(0,2,16);
   rect(-7,-16,14,32,'#8f8f8f'); rect(-6,-10,12,7,'#9fd8ff');
@@ -1358,7 +1397,12 @@ function startStairs(path,cb,opts){
     seg.push(d); total+=d; }
   SC.stairAnim={pts,seg,total,d:0,cb,phase:0,
     scaleFrom:opts.scaleFrom!=null?opts.scaleFrom:1,
-    scaleTo:opts.scaleTo!=null?opts.scaleTo:1,rail:opts.rail||null};
+    scaleTo:opts.scaleTo!=null?opts.scaleTo:1,rail:opts.rail||null,
+    fOff:F.active?{x:F.x-pts[0].x,y:F.y-pts[0].y}:null,
+    pOff:{x:P.x-pts[0].x,y:P.y-pts[0].y},fBlend:60};
+  const _off=Math.max(Math.hypot(SC.stairAnim.pOff.x,SC.stairAnim.pOff.y),
+    SC.stairAnim.fOff?Math.hypot(SC.stairAnim.fOff.x,SC.stairAnim.fOff.y):0);
+  SC.stairAnim.fBlend=Math.max(60,_off*3.5);
   SC.lock=1; P.pose='stand'; if(F.active) F.pose='stand';
 }
 /* Grade da frente da escada redesenhada SOBRE quem sobe/desce: recorta do
@@ -1395,18 +1439,61 @@ function stairPos(a,d){
   }
   const l=a.pts[a.pts.length-1]; return {x:l.x,y:l.y,dx:0,dy:-1};
 }
+function startWalkPath(path,cb,opts){
+  if(!SC||SC.walkAnim||SC.stairAnim) return;
+  opts=opts||{};
+  const pts=path.map(q=>({x:q[0]-8,y:q[1]-20}));
+  const seg=[]; let total=0;
+  for(let i=1;i<pts.length;i++){ const d=Math.hypot(pts[i].x-pts[i-1].x,pts[i].y-pts[i-1].y);
+    seg.push(d); total+=d; }
+  SC.walkAnim={pts,seg,total,d:0,cb,companion:!!opts.companion};
+  SC.lock=1;
+}
+function waitFollower(x,y,cb){
+  if(!F.active||F.pose==='sit'){ cb(); return; }
+  const t0=performance.now();
+  SC.lock=1; SC.followerTarget={x:x-8,y:y-20}; F.path=null; F.repath=0;
+  const iv=setInterval(()=>{
+    const d=Math.hypot(F.x+8-x,F.y+20-y);
+    if(d<=28||performance.now()-t0>5000){ clearInterval(iv);
+      SC.lock=0; SC.followerTarget=null; cb(); }
+  },120);
+}
+function updateWalkAnim(dt){
+  const a=SC.walkAnim; if(!a) return;
+  a.d+=66*dt;
+  const pp=stairPos(a,a.d), ox=P.x, oy=P.y;
+  P.x=pp.x; P.y=pp.y;
+  const mv=Math.hypot(P.x-ox,P.y-oy);
+  if(mv>0.02){ P.moving=true; P.dist+=mv; P.frame=Math.floor(P.dist/STEP_PX)%4;
+    P.dir=Math.abs(pp.dx)>Math.abs(pp.dy)?(pp.dx>0?'right':'left'):(pp.dy>0?'down':'up'); }
+  if(a.companion&&F.active){
+    const fp=stairPos(a,a.d-28), fx=F.x, fy=F.y;
+    F.x=fp.x; F.y=fp.y; F.pose='stand';
+    const fm=Math.hypot(F.x-fx,F.y-fy);
+    if(fm>0.02){ F.moving=true; F.dist+=fm; F.frame=Math.floor(F.dist/STEP_PX)%4;
+      F.dir=Math.abs(fp.dx)>Math.abs(fp.dy)?(fp.dx>0?'right':'left'):(fp.dy>0?'down':'up'); }
+    else F.moving=false;
+  }
+  if(a.d>=a.total+28){ const cb=a.cb; SC.walkAnim=null; SC.lock=0;
+    P.moving=false; if(F.active) F.moving=false; cb&&cb(); }
+}
 function updateStairs(dt){
   const a=SC.stairAnim; if(!a) return;
   if(a.phase===0){
     a.d+=58*dt;
     const pp=stairPos(a,a.d), ox=P.x, oy=P.y;
     P.x=pp.x; P.y=pp.y;
+    if(a.pOff&&a.d<a.fBlend){ const k=1-a.d/a.fBlend, e=k*k*(3-2*k);
+      P.x+=a.pOff.x*e; P.y+=a.pOff.y*e; }
     const mv=Math.hypot(P.x-ox,P.y-oy);
     if(mv>0.02){ P.moving=true; P.dist+=mv; P.frame=Math.floor(P.dist/STEP_PX)%4;
       P.dir=Math.abs(pp.dx)>Math.abs(pp.dy)?(pp.dx>0?'right':'left'):(pp.dy>0?'down':'up'); }
     if(F.active){
       const fp=stairPos(a,a.d-30), fx=F.x, fy=F.y;
       F.x=fp.x; F.y=fp.y;
+      if(a.fOff&&a.d<a.fBlend){ const k=1-a.d/a.fBlend, e=k*k*(3-2*k);
+        F.x+=a.fOff.x*e; F.y+=a.fOff.y*e; }
       const fm=Math.hypot(F.x-fx,F.y-fy);
       if(fm>0.02){ F.moving=true; F.dist+=fm; F.frame=Math.floor(F.dist/STEP_PX)%4;
         F.dir=Math.abs(fp.dx)>Math.abs(fp.dy)?(fp.dx>0?'right':'left'):(fp.dy>0?'down':'up'); }
@@ -1432,16 +1519,27 @@ function followerPath(tx,ty){
   const step=8, W=62, H=36;
   const ok=(gx,gy)=>canStand(gx*step-8,gy*step-20);
   const sx=clamp(Math.round((F.x+8)/step),0,W-1), sy=clamp(Math.round((F.y+20)/step),0,H-1);
-  let gx=clamp(Math.round(tx/step),0,W-1), gy=clamp(Math.round(ty/step),0,H-1);
+  /* alvo em coordenadas do canto superior: a célula é a dos PÉS dele
+     (antes mirava 20px ao norte, muitas vezes dentro de um sólido) */
+  let gx=clamp(Math.round((tx+8)/step),0,W-1), gy=clamp(Math.round((ty+20)/step),0,H-1);
   if(!ok(gx,gy)){ let best=null,bd=1e9;
     for(let y=0;y<H;y++)for(let x=0;x<W;x++) if(ok(x,y)){
       const d=(x-gx)*(x-gx)+(y-gy)*(y-gy); if(d<bd){bd=d;best=[x,y];} }
     if(!best) return null; [gx,gy]=best; }
   if(!ok(sx,sy)) return null;
   const key=(x,y)=>y*W+x, prev={}, dist={[key(sx,sy)]:0}, pq=[[0,0,sx,sy]]; // [f,g,x,y]
+  const pqPush=v=>{ pq.push(v); let i=pq.length-1;
+    while(i>0){ const pai=(i-1)>>1; if(pq[pai][0]<=pq[i][0]) break;
+      [pq[pai],pq[i]]=[pq[i],pq[pai]]; i=pai; } };
+  const pqPop=()=>{ const topo=pq[0], ult=pq.pop();
+    if(pq.length){ pq[0]=ult; let i=0;
+      for(;;){ const e=2*i+1, d2=e+1; let m=i;
+        if(e<pq.length&&pq[e][0]<pq[m][0]) m=e;
+        if(d2<pq.length&&pq[d2][0]<pq[m][0]) m=d2;
+        if(m===i) break; [pq[m],pq[i]]=[pq[i],pq[m]]; i=m; } }
+    return topo; };
   while(pq.length){
-    let bi=0; for(let i=1;i<pq.length;i++) if(pq[i][0]<pq[bi][0]) bi=i;
-    const cur=pq.splice(bi,1)[0], d=cur[1], x=cur[2], y=cur[3];
+    const cur=pqPop(), d=cur[1], x=cur[2], y=cur[3];
     if(x===gx&&y===gy) break;
     if(d>(dist[key(x,y)]==null?1e9:dist[key(x,y)])) continue;
     for(const dd of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]){
@@ -1450,7 +1548,7 @@ function followerPath(tx,ty){
       const nd=d+Math.hypot(dd[0],dd[1]);
       if(dist[key(nx,ny)]===undefined||nd<dist[key(nx,ny)]){
         dist[key(nx,ny)]=nd; prev[key(nx,ny)]=[x,y];
-        pq.push([nd+Math.hypot(gx-nx,gy-ny),nd,nx,ny]); }
+        pqPush([nd+Math.hypot(gx-nx,gy-ny),nd,nx,ny]); }
     }
   }
   if(dist[key(gx,gy)]===undefined) return null;
@@ -1470,24 +1568,31 @@ function followerPath(tx,ty){
   return out;
 }
 function updateFollower(dt){
+  if(SC.walkAnim&&SC.walkAnim.companion) return; // quem move a Ayla é o caminho
   if(!F.active||F.pose==='sit'||SC.anim||SC.enterAnim||SC.stairAnim){ F.moving=false; return; }
-  const dP=Math.hypot(P.x-F.x,P.y-F.y);
+  const alvoT=SC.followerTarget||P;
+  const dP=Math.hypot(alvoT.x-F.x,alvoT.y-F.y);
   if(dP>300){ // longe demais (troca de cena): reaparece perto, em lugar válido
     for(const o of [[-24,2],[24,2],[0,26],[0,-26],[-24,26],[24,26]])
-      if(canStand(P.x+o[0],P.y+o[1])){ F.x=P.x+o[0]; F.y=P.y+o[1]; break; }
+      if(canStand(alvoT.x+o[0],alvoT.y+o[1])){ F.x=alvoT.x+o[0]; F.y=alvoT.y+o[1]; break; }
     F.path=null;
   }
   if(dP<=22){ F.moving=false; F.frame=Math.floor(F.dist/STEP_PX)%4; F.dir=P.dir; F.path=null; return; }
   F.repath=(F.repath||0)-dt;
-  const alvo={x:P.x,y:P.y};
+  const alvo={x:alvoT.x,y:alvoT.y};
   if(!F.path||!F.path.length||F.repath<=0){
-    F.path=followerPath(alvo.x,alvo.y); F.repath=0.45;
+    /* linha reta livre? vai direto, sem A* (o A* periódico era um dos
+       engasgos que faziam o frame seguinte saltar) */
+    const livre=(()=>{ const n=Math.max(2,Math.ceil(dP/5));
+      for(let i=1;i<n;i++) if(!canStand(F.x+(alvo.x-F.x)*i/n,F.y+(alvo.y-F.y)*i/n)) return false;
+      return true; })();
+    F.path=livre?[{x:alvo.x,y:alvo.y}]:followerPath(alvo.x,alvo.y); F.repath=0.6;
   }
   let t=(F.path&&F.path[0])||alvo;
   if(F.path&&F.path.length&&Math.hypot(t.x-F.x,t.y-F.y)<5){ F.path.shift(); t=(F.path&&F.path[0])||alvo; }
   const dx=t.x-F.x, dy=t.y-F.y, d=Math.hypot(dx,dy);
   if(d<1.5){ F.moving=false; return; }
-  const sp=clamp(dP*2.6,52,92);
+  const sp=clamp(dP*2.0,50,70);
   const ox=F.x, oy=F.y;
   const nx=F.x+dx/d*Math.min(sp*dt,d), ny=F.y+dy/d*Math.min(sp*dt,d);
   if(canStand(nx,ny)){ F.x=nx; F.y=ny; }
@@ -1501,22 +1606,24 @@ function updateFollower(dt){
   } else { F.moving=false; F.repath=0; } // encostou: recalcula caminho já
 }
 /* Sentar/levantar animado: anda até a cadeira, vira, senta com afundada suave */
+function animDur(list){ const d=Math.max(...list.map(it=>Math.hypot(it.x-it.obj.x,it.y-it.obj.y)),1);
+  return clamp(d/42,0.55,3); } // pico (smoothstep) <= ~63px/s, sem arrancada
 function startSitAnim(list,cb){
   if(!SC) { cb&&cb(); return; }
-  SC.anim={type:'sit',t:0,dur:0.55,cb,
+  SC.anim={type:'sit',t:0,dur:animDur(list),cb,
     items:list.map(it=>({obj:it.obj,fx:it.obj.x,fy:it.obj.y,tx:it.x,ty:it.y,dir:it.dir}))};
   SC.lock=1;
 }
 function startStandAnim(list,cb){
   if(!SC) { cb&&cb(); return; }
   list.forEach(it=>{ it.obj.pose='stand'; });
-  SC.anim={type:'stand',t:0,dur:0.5,cb,
+  SC.anim={type:'stand',t:0,dur:animDur(list),cb,
     items:list.map(it=>({obj:it.obj,fx:it.obj.x,fy:it.obj.y,tx:it.x,ty:it.y,dir:it.dir}))};
   SC.lock=1;
 }
 function updateSitAnim(dt){
   const a=SC.anim; if(!a) return;
-  a.t+=dt; const k=Math.min(1,a.t/a.dur), e=1-Math.pow(1-k,2);
+  a.t+=dt; const k=Math.min(1,a.t/a.dur), e=k*k*(3-2*k); // smoothstep
   a.items.forEach(it=>{
     const ox=it.obj.x, oy=it.obj.y;
     it.obj.x=it.fx+(it.tx-it.fx)*e;
@@ -1561,6 +1668,17 @@ function drawCritter(c){
   ctx.scale((c.vx<0?-1:1),flapY);
   ctx.drawImage(img,-w/2,-h/2,w,h);
   ctx.restore();
+}
+const _glowCache={};
+function drawGlow(x,y,r,cor,alpha){
+  let c=_glowCache[cor];
+  if(!c){ c=document.createElement('canvas'); c.width=c.height=128;
+    const g=c.getContext('2d');
+    const gr=g.createRadialGradient(64,64,4,64,64,64);
+    gr.addColorStop(0,cor); gr.addColorStop(1,'rgba(0,0,0,0)');
+    g.fillStyle=gr; g.fillRect(0,0,128,128); _glowCache[cor]=c; }
+  ctx.save(); ctx.globalAlpha=clamp(alpha,0,1);
+  ctx.drawImage(c,x-r,y-r,r*2,r*2); ctx.restore();
 }
 function drawSign(x,y,l1,l2){
   const g=ctx; g.save();
@@ -1637,16 +1755,19 @@ function drawElemento(el){
   ctx.restore();
 }
 function tickWalk(t){
-  const dt=Math.min(0.05,((t-(SC._lt||t))/1000)||0.016); SC._lt=t; SC.t+=dt;
+  adaptRes(SC._lt?t-SC._lt:0);
+  const dt=SC._lt?clamp((t-SC._lt)/1000,0,0.04):0.016; SC._lt=t; SC.t+=dt;
   const dlgOpen=$('dlg').style.display==='block';
   if(!S.paused && !dlgOpen){
     if(SC.stairAnim){
       updateStairs(dt);
+    } else if(SC.walkAnim){
+      updateWalkAnim(dt);
     } else if(SC.enterAnim){
       const a=SC.enterAnim;
       const dx=a.tx-P.x, dy=a.ty-P.y, d=Math.hypot(dx,dy);
       if(a.phase===0){
-        if(d>2){ const sp=74*dt, mv=Math.min(sp,d); P.x+=dx/d*mv; P.y+=dy/d*mv;
+        if(d>2){ const sp=66*dt, mv=Math.min(sp,d); P.x+=dx/d*mv; P.y+=dy/d*mv;
           walkStep(dt,dx,dy,mv); }
         else { P.x=a.tx; P.y=a.ty; P.dir=a.dir; P.frame=0; a.phase=1; }
       } else if(a.phase===1){
@@ -1685,22 +1806,25 @@ function tickWalk(t){
   // profundidade só pela fila baseY: recorte de primeiro plano foi removido
   // (cortava o corpo e deixava só a cabeça / sumia com quem sentava — bug 11/12)
   drawObjectiveArrow(SC.t);
-  // vinheta suave para profundidade
-  const vg=ctx.createRadialGradient(240,135,150,240,135,330);
-  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(20,8,20,.20)');
-  ctx.fillStyle=vg; ctx.fillRect(CAM.x,CAM.y,CAM.viewW,CAM.viewH);
+  // vinheta suave para profundidade (gradiente em cache)
+  if(!SC._vg){ SC._vg=ctx.createRadialGradient(240,135,150,240,135,330);
+    SC._vg.addColorStop(0,'rgba(0,0,0,0)'); SC._vg.addColorStop(1,'rgba(20,8,20,.20)'); }
+  ctx.fillStyle=SC._vg; ctx.fillRect(CAM.x,CAM.y,CAM.viewW,CAM.viewH);
   if(SC.fade>0){ ctx.fillStyle='rgba(10,6,16,'+SC.fade+')';
     ctx.fillRect(CAM.x,CAM.y,CAM.viewW,CAM.viewH); }
   camReset();
-  let nearPt=null;
+  let nearPt=null, nearD=1e9;
   if(!SC.lock&&P.pose!=='sit') for(const pt of SC.points){ if(pt.done) continue;
     const d=Math.hypot(P.x+8-pt.x,P.y+20-pt.y);
-    if(d<pt.r) nearPt=pt;
+    if(d<pt.r&&d<nearD){ nearPt=pt; nearD=d; }
   }
   if(dlgOpen){ window.__act=()=>dlgAdvance(); $('btnAct').classList.add('show');
     $('btnEntrar').classList.remove('show'); hideHint(); }
   else if(nearPt){ $('btnAct').classList.add('show'); hint(nearPt.label);
-    $('btnEntrar').classList.toggle('show',!!nearPt.entrar);
+    const be=$('btnEntrar');
+    be.classList.toggle('show',!!nearPt.entrar);
+    const rotulo=nearPt.btnLabel||'Entrar';
+    if(be.textContent!==rotulo) be.textContent=rotulo;
     window.__act=()=>nearPt.fn(); }
   else { $('btnAct').classList.remove('show'); $('btnEntrar').classList.remove('show');
     hideHint(); window.__act=null; }
@@ -1896,14 +2020,18 @@ function startDrive(){
   const car={x:286,y:212,ang:0}; let dist=0, obs=[], spawnT=0.4, scroll=0, flash=0, lt=0, puffs=[], puffT=0;
   let speed=0; // 0..1 — SEM acelerar sozinho: só com o jogador segurando
   const cores=['azul','branco','preto','amarelo','verde','vermelho'];
+  ['cinza',...cores].forEach(c=>carSprite(c));
   let corIdx=Math.floor(Math.random()*cores.length);
   window.__drive={get speed(){return speed;},get dist(){return dist;},
     get car(){return car;},get obs(){return obs;}};
   loop(t=>{
-    const dt=Math.min(0.05,((t-(lt||t))/1000)||0.016); lt=t;
+    adaptRes(lt?t-lt:0);
+    const dt=lt?clamp((t-lt)/1000,0,0.04):0.016; lt=t;
     const dlgOpen=$('dlg').style.display==='block';
     if(!S.paused && !dlgOpen){
-      const v=inputVec();
+     const v=inputVec();
+     const nSub=Math.max(1,Math.ceil(dt/(1/60))), sdt=dt/nSub;
+     for(let sub=0;sub<nSub;sub++){ const dt=sdt;
       // acelerador/freio manuais (joystick ou teclas)
       if(v.y<-0.15) speed=clamp(speed+dt*0.55*(-v.y),0,1);
       else if(v.y>0.15) speed=clamp(speed-dt*1.1*v.y,0,1);
@@ -1937,19 +2065,24 @@ function startDrive(){
       if(flash>0) flash-=dt;
       if(dist>=100){ window.__drive.done=true;
         sayAll([{who:'Pedro',text:'Cheguei! É aqui a casa dela.'}],()=>completeFase(4)); return false; }
+     }
     }
     camReset(); ctx.clearRect(0,0,cv.width,cv.height);
     camFollow(car.x,car.y); CAM.x=clamp(car.x-CAM.viewW*0.74,0,Math.max(0,VW-CAM.viewW)); camApply();
     const rua=imgReady('bg:rua');
-    if(rua){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+    if(rua){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='medium';
+      /* só a faixa visível da rua (fluido 12/12): antes desenhava 480
+         unidades de largura com smoothing alto mesmo em retrato (~135
+         visíveis). Mesma imagem; rolagem alinhada ao pixel do aparelho. */
       const sy=rua.naturalHeight*0.4375, sh=rua.naturalHeight*0.4375;
-      const drawW=Math.max(VW,CAM.viewW), drawX=(VW-drawW)/2;
-      const rh=drawW*sh/rua.naturalWidth, off=scroll%rh;
+      const rh=VW*sh/rua.naturalWidth, off=scroll%rh;
+      const sx=CAM.x/VW*rua.naturalWidth, sw=CAM.viewW/VW*rua.naturalWidth;
       let ti=Math.floor((CAM.y-off)/rh)-1;
       for(let yy=off+(ti-1)*rh;yy<CAM.y+CAM.viewH;yy+=rh,ti++){
-        if(ti%2){ ctx.save(); ctx.translate(0,yy+rh); ctx.scale(1,-1);
-          ctx.drawImage(rua,0,sy,rua.naturalWidth,sh,drawX,0,drawW,rh); ctx.restore(); }
-        else ctx.drawImage(rua,0,sy,rua.naturalWidth,sh,drawX,yy,drawW,rh);
+        const yySnap=CAM.y+Math.round((yy-CAM.y)*CAM.zoom)/CAM.zoom;
+        if(ti%2){ ctx.save(); ctx.translate(0,yySnap+rh); ctx.scale(1,-1);
+          ctx.drawImage(rua,sx,sy,sw,sh,CAM.x,0,CAM.viewW,rh); ctx.restore(); }
+        else ctx.drawImage(rua,sx,sy,sw,sh,CAM.x,yySnap,CAM.viewW,rh);
       }
     } else {
       ctx.fillStyle='#2f7a3a'; ctx.fillRect(CAM.x,CAM.y,CAM.viewW,CAM.viewH);
@@ -2072,11 +2205,29 @@ function paulistaFase6(){
         enterDoor(164,158,()=>interiorFase6(),'up'); });
     }}]});
 }
+const ESCADA_VERDE=[[350,165],[351,161],[353,153],[357,144],[361,136],[364,127],
+  [372,119],[382,110],[390,102],[403,94],[417,85],[427,77],[432,68],[434,60],[432,52]];
+const ESCADA_RAIL=[[374,138],[386,116],[406,94],[428,72],[446,50],[453,32],
+  [459,32],[459,72],[443,94],[421,116],[399,138],[385,158],[376,158]];
 function interiorFase6(restore){
   // restore: voltando do mezanino — etapa/objetivos continuam de onde estavam
   let etapa=restore?restore.etapa:0; // 0 mesa -> 1 pedir -> 2 pegar no balcão -> 3 levar à mesa -> 4 brinde -> 5 neon
   let drinkNome=restore?restore.drinkNome:'';
+  let mezVisto=restore?!!restore.mezVisto:false;
+  let descendo=!!(restore&&restore.descendo);
   const voltando=!!restore;
+  const precisaSubir=()=>!mezVisto&&(etapa===0||etapa>=4);
+  const objetivoAtual=()=>descendo?{x:350,y:165,label:'Descer a escada'}:
+    etapa===2?{x:196,y:196,label:'Pegar os drinks no balcão'}:
+    etapa===3?{x:288,y:196,label:'Levar os drinks para a mesa'}:
+    precisaSubir()?{x:350,y:165,label:'Subir a escada com a Ayla'}:
+    etapa>=4?{x:84,y:190,label:'Ler o neon da parede'}:
+    {x:288,y:196,label:'Sentar à mesa com a Ayla'};
+  const hudAtual=()=>descendo?'Fase 6/8 · Descendo a escada com ela':
+    etapa===2?'Fase 6/8 · Pegue os drinks no balcão':
+    etapa===3?'Fase 6/8 · Leve os drinks à mesa':
+    precisaSubir()?'Fase 6/8 · Suba a escada com a Ayla':
+    etapa>=4?'Fase 6/8 · Leia o neon da parede':'Fase 6/8 · Riviera: sente-se à mesa';
   const mesa={x:326,y:188};
   const sentarAmbos=(cb)=>{
     F.active=true; F.trail=[];
@@ -2085,12 +2236,12 @@ function interiorFase6(restore){
   const pushEntrega=()=>{ SC.points.push({x:288,y:196,r:32,label:'Entregar os drinks na mesa',done:false,fn(){
     if(etapa!==3) return; etapa=4; this.done=true; sndCollect();
     P.carrying=null;
-    setObjective(84,190,'Ler o neon da parede');
-    hud('Fase 6/8 · Brinde e leia o neon');
+    const ob=objetivoAtual(); setObjective(ob.x,ob.y,ob.label);
+    hud(mezVisto?'Fase 6/8 · Brinde e leia o neon':'Fase 6/8 · Brinde! Falta conhecer o mezanino');
     sentarAmbos(()=>sayAll([{who:'Pedro',text:'Chegaram! Um pra você, um pra mim.'},
             {who:'♥',text:'Tim-tim! Os dois brindam sentados à mesa.'},
             {who:'Ayla',text:'À nossa noite! ♥'}],()=>{
-      S.hearts++; hud('Fase 6/8 · Leia o neon da parede');
+      S.hearts++; hud(hudAtual());
       startStandAnim([{obj:P,x:262,y:200,dir:'down'},{obj:F,x:364,y:202,dir:'down'}],()=>{ F.trail=[]; F.path=null; });
     }));
   }}); };
@@ -2103,15 +2254,12 @@ function interiorFase6(restore){
     pushEntrega();
   }}); };
   walkScene({ name:'riviera-terreo', bg:bgRiviera(),
-    px:voltando?358:232, py:voltando?162:240, dir:voltando?'down':'up',
+    px:descendo?424:voltando?358:232, py:descendo?32:voltando?162:240,
+    dir:descendo?'left':voltando?'down':'up',
     bounds:[22,448,116,250], charScale:1.16,
-    obj:etapa===2?'Fase 6/8 · Pegue os drinks no balcão':etapa===3?'Fase 6/8 · Leve os drinks à mesa':
-        etapa>=4?'Fase 6/8 · Leia o neon da parede':'Fase 6/8 · Riviera: sente-se à mesa',
-    objective:etapa===2?{x:196,y:196,label:'Pegar os drinks no balcão'}:
-              etapa===3?{x:288,y:196,label:'Levar os drinks para a mesa'}:
-              etapa>=4?{x:84,y:190,label:'Ler o neon da parede'}:null,
+    obj:hudAtual(), objective:objetivoAtual(),
     carrying:etapa===3?'drinks':null,
-    follower:true, fx:voltando?350:262, fy:voltando?144:244,
+    follower:true, fx:descendo?424:voltando?350:262, fy:descendo?32:voltando?144:244,
     solids:[
       {x:58,y:112,w:206,h:66},     // balcão curvo + banquetas
       {x:104,y:66,w:116,h:64},     // prateleiras/pilar do bar
@@ -2129,10 +2277,7 @@ function interiorFase6(restore){
       // (a vazia virava retângulo marrom sobre a mesa — print 20:38)
       // neon vivo: brilho pulsante na parede do bar
       const flick=(Math.sin(t*23)>0.96)?0.35:1;
-      const ng=ctx.createRadialGradient(120,96,6,120,96,86);
-      ng.addColorStop(0,'rgba(255,90,140,'+(0.16*flick*(0.8+0.2*Math.sin(t*2.4)))+')');
-      ng.addColorStop(1,'rgba(255,90,140,0)');
-      ctx.fillStyle=ng; ctx.fillRect(20,10,210,180);
+      drawGlow(120,96,86,'rgba(255,90,140,0.85)',0.19*flick*(0.8+0.2*Math.sin(t*2.4)));
       // drinks esperando no balcão (tamanho certo)
       if(etapa===2){
         const dr=imgReady('obj:drink');
@@ -2175,20 +2320,37 @@ function interiorFase6(restore){
           });
         }));
       }},
-      {x:356,y:188,r:26,label:'Subir para o mezanino',done:false,fn(){
+      {x:362,y:192,r:52,entrar:true,btnLabel:'⬆ Subir',
+       label:'Subir para o mezanino com a Ayla ♥',done:false,fn(){
         sndClick();
-        /* centro dos degraus desenhados: corredor ao lado da mesa, degraus
-           de baixo, curva e lance de cima até o patamar (11/12 23:45) */
-        startStairs([[356,190],[366,178],[365,165],[358,154],[354,143],[354,132],
-                     [360,121],[370,112],[386,103],[402,94],[417,85],[428,73],
-                     [432,60],[437,48],[435,37]],
-          ()=>mezaninoFase6({etapa,drinkNome}),
-          {scaleFrom:1,scaleTo:0.86,
-           rail:[[374,138],[386,116],[406,94],[428,72],[446,50],[453,32],
-                 [459,32],[459,72],[443,94],[421,116],[399,138],[385,158],[376,158]]});
+        /* Causa de ele não subir (12/12): o ponto antigo era r=26 em
+           (356,188), dentro da mesa sólida — só uma faixinha estreita a
+           leste alcançava, sem botão nem seta (o objetivo apontava p/ a
+           mesa). Agora: área generosa no corredor, botão "⬆ Subir" e a
+           seta do objetivo no pé da escada. A subida começa onde o verde
+           do print dele começa (350,165) e segue o traçado verde. */
+        const subir=()=>{
+          const pes=[P.x+8,P.y+20];
+          const aprox=(pes[1]>214||pes[0]<338)
+            ? [[372,224],[372,196],[364,178],[350,165]]
+            : [[372,196],[364,178],[350,165]];
+          const caminho=[pes,...aprox.filter(q=>Math.hypot(q[0]-pes[0],q[1]-pes[1])>7)];
+          startWalkPath(caminho,()=>waitFollower(368,190,()=>{
+            startStairs(ESCADA_VERDE,
+              ()=>mezaninoFase6({etapa,drinkNome,mezVisto,jaDesceu:restore?restore.jaDesceu:false}),
+              {scaleFrom:1,scaleTo:0.86,rail:ESCADA_RAIL});
+          }));
+        };
+        if(!mezVisto&&etapa===0)
+          sayAll([{who:'Pedro',text:'Vem, vamos subir a escada pra conhecer o mezanino?'},
+                  {who:'Ayla',text:'Vamos! Quero ver lá de cima ♥'}],subir);
+        else subir();
       }},
       {x:84,y:190,r:34,label:'Ler o neon da parede',done:false,fn(){
         if(etapa<4){ hint('Primeiro sente-se à mesa com ela ♥',3000); return; }
+        if(!mezVisto){ hint('Antes, suba a escada com ela pra conhecer o mezanino ♥',3600);
+          setObjective(350,165,'Subir a escada com a Ayla');
+          hud('Fase 6/8 · Suba a escada com a Ayla'); return; }
         etapa=5; this.done=true; sndClick();
         openModal('<h3>O neon do Oswald</h3>'+
           '<img class="arte" src="'+ASSETS.bg.mezanino+'" alt="Mezanino do Riviera com neon de palmeira">'+
@@ -2198,9 +2360,26 @@ function interiorFase6(restore){
           '<div class="opts"><button id="mNeon">Fechar</button></div>');
         $('mNeon').onclick=()=>{ closeModal(); completeFase(6); };
       }}]});
+  SC.mezVisto=mezVisto;
   if(etapa===2) pushBalcao();
   if(etapa===3) pushEntrega();
-  if(etapa===2||etapa===3){ F.x=344; F.y=182; F.dir='down'; F.pose='sit'; } // ela espera à mesa
+  if((etapa===2||etapa===3)&&!descendo){ F.x=344; F.y=182; F.dir='down'; F.pose='sit'; } // ela espera à mesa
+  if(descendo){
+    /* desce pelo mesmo traçado verde, invertido, até o pé da escada;
+       depois os dois saem andando p/ o corredor (controle de volta) */
+    hint('Descendo a escada com ela ♥',3000);
+    startStairs([...ESCADA_VERDE].reverse(),()=>{
+      startWalkPath([[350,165],[364,178],[372,196]],()=>{
+        descendo=false;
+        const ob=objetivoAtual(); setObjective(ob.x,ob.y,ob.label); hud(hudAtual());
+        if(etapa===2||etapa===3) // ela volta a esperar sentada à mesa
+          startSitAnim([{obj:F,x:344,y:182,dir:'down'}],()=>{ F.path=null; });
+        else if(etapa===0&&mezVisto&&!(restore&&restore.jaDesceu))
+          sayAll([{who:'Pedro',text:'Pronto, conhecemos lá de cima. Agora nossa mesa?'},
+                  {who:'Ayla',text:'Agora sim. Tô com sede de brindar com você ♥'}]);
+      },{companion:true});
+    },{scaleFrom:0.86,scaleTo:1,rail:ESCADA_RAIL});
+  }
 }
 /* MEZANINO DO RIVIERA (ordem 11/12 22:37): parte de cima jogável, igual à
    imagem do modal do neon — mesas redondas, poltronas rosas, grade, escada
@@ -2209,8 +2388,8 @@ function interiorFase6(restore){
 function mezaninoFase6(state){
   walkScene({ name:'riviera-mezanino', bg:bgMezanino(), px:407, py:152, dir:'left',
     bounds:[24,456,118,252], charScale:1.16,
-    obj:'Fase 6/8 · Mezanino do Riviera',
-    objective:{x:138,y:182,label:'Ver o neon de palmeira'},
+    obj:state.mezVisto?'Fase 6/8 · Mezanino: desça quando quiser':'Fase 6/8 · Mezanino: veja o neon de palmeira',
+    objective:state.mezVisto?{x:420,y:172,label:'Descer para o térreo'}:{x:138,y:182,label:'Ver o neon de palmeira'},
     follower:true, fx:422, fy:164,
     walkPoly:[[35,175],[90,158],[150,150],[210,140],[300,132],[390,130],[445,145],
               [460,175],[460,252],[425,252],[405,205],[360,190],[280,205],[190,225],
@@ -2228,29 +2407,37 @@ function mezaninoFase6(state){
     elementos:[ {key:'coracao',x:168,y:118,h:16,anim:'pulse'} ],
     drawExtra:(t)=>{
       const flick=(Math.sin(t*23)>0.96)?0.35:1;
-      const ng=ctx.createRadialGradient(168,92,6,168,92,80);
-      ng.addColorStop(0,'rgba(255,150,90,'+(0.18*flick*(0.8+0.2*Math.sin(t*2.4)))+')');
-      ng.addColorStop(1,'rgba(255,150,90,0)');
-      ctx.fillStyle=ng; ctx.fillRect(80,10,180,170);
+      drawGlow(168,92,80,'rgba(255,150,90,0.85)',0.21*flick*(0.8+0.2*Math.sin(t*2.4)));
     },
     points:[
-      {x:420,y:172,r:26,label:'Descer para o térreo',done:false,fn(){
+      {x:420,y:172,r:52,entrar:true,btnLabel:'⬇ Descer',
+       label:'Descer para o térreo com a Ayla ♥',done:false,fn(){
         sndClick();
-        /* centro dos degraus desenhados do mezanino, seguindo a curva */
+        /* degraus do mezanino seguindo a curva; no térreo, a descida
+           continua pelo traçado verde invertido até o pé da escada */
         startStairs([[420,172],[430,184],[437,198],[440,213],[437,228],
                      [430,243],[420,257],[414,268]],
-          ()=>interiorFase6(state),
+          ()=>interiorFase6({...state,descendo:true,jaDesceu:true}),
           {scaleFrom:0.9,scaleTo:1.04,
            rail:[[452,150],[460,180],[458,215],[446,248],[432,270],
                  [417,270],[433,244],[443,214],[445,182],[441,156]]});
       }},
-      {x:138,y:182,r:30,label:'Ver o neon de palmeira',done:false,fn(){
+      {x:138,y:182,r:34,label:'Ver o neon de palmeira',done:false,fn(){
         this.done=true; sndClick();
+        /* momento do mezanino (diálogo rascunho, genérico sobre o lugar) */
         sayAll([{who:'Ayla',text:'Olha esse mezanino... a grade, as poltronas rosas, o neon de palmeira!'},
-                {who:'Pedro',text:'De cima dá pra ver o bar inteiro. A gente desce quando você quiser.'}],
-          ()=>setObjective(420,172,'Descer para o térreo'));
+                {who:'Pedro',text:'De cima dá pra ver o bar inteiro, o balcão vermelho, tudo.'},
+                {who:'Ayla',text:'Que bom que a gente subiu. Guarda esse momento comigo? ♥'},
+                {who:'Pedro',text:'Guardado. Agora a gente desce e brinda lá embaixo.'}],()=>{
+          if(!state.mezVisto){ state.mezVisto=true; SC.mezVisto=true; S.hearts++; sndCollect(); }
+          hud('Fase 6/8 · Mezanino conhecido ♥ desça p/ o térreo');
+          setObjective(420,172,'Descer para o térreo');
+          hint('Desça pela escada com ela ♥',3600);
+        });
       }}]});
-  hint('Mezanino do Riviera ♥ desça pela escada quando quiser',4200);
+  SC.mezVisto=!!state.mezVisto;
+  hint(state.mezVisto?'Mezanino do Riviera ♥ desça pela escada quando quiser'
+                     :'Subiram! Vá ver o neon de palmeira com ela ♥',4200);
 }
 function startFase7(){
   // porta da loja de doces no centro (x≈240, base y≈238)
@@ -2593,6 +2780,7 @@ $('btnRejogar').addEventListener('click',()=>{ sndClick();
 /* ---------- debug / auditoria ---------- */
 window.GAME_DEBUG={ version:'2.4-escada-certa', S, P, F, FASES, CONFIG, show, startFase, completeFase,
   canStand:(x,y)=>SC?canStand(x,y):true,
+  ctx:()=>({scene:SC?SC.name:'',stair:!!(SC&&SC.stairAnim),walk:!!(SC&&SC.walkAnim),anim:!!(SC&&SC.anim),enter:!!(SC&&SC.enterAnim),lock:SC?SC.lock:0,pose:P.pose,fpose:F.pose}),
   scene:()=>SC?{bounds:SC.bounds,solids:SC.solids,points:SC.points.map(p=>({x:p.x,y:p.y,r:p.r,done:p.done,label:p.label}))}:null,
   camera:()=>({viewW:CAM.viewW,viewH:CAM.viewH,x:CAM.x,y:CAM.y,zoom:CAM.zoom}),
   state:()=>({section:S.section,fase:S.fase,hearts:S.hearts,animT:SC?SC.t:0,sceneName:SC?SC.name:'',
@@ -2602,8 +2790,8 @@ window.GAME_DEBUG={ version:'2.4-escada-certa', S, P, F, FASES, CONFIG, show, st
     pedro:{x:P.x,y:P.y,dir:P.dir,frame:P.frame,moving:!!P.moving,dist:P.dist},charScale:SC?SC.charScale:1,
     stair:(SC&&SC.stairAnim)?{d:SC.stairAnim.d,total:SC.stairAnim.total,phase:SC.stairAnim.phase,
       pedroScale:P.stairScale||1,aylaScale:F.stairScale||1}:null,
-    objective:SC?currentObjective():null,
-    canvas:{w:cv.width,h:cv.height},
+    objective:SC?currentObjective():null,mezVisto:SC?!!SC.mezVisto:null,
+    canvas:{w:cv.width,h:cv.height},dprCap:DPR_CAP,
     drive:window.__drive?{speed:window.__drive.speed,dist:window.__drive.dist,
       cores:[...new Set(window.__drive.obs.filter(o=>!o.cone).map(o=>o.cor))]}:null,
     elementos:SC&&SC.elementos?SC.elementos.map(e=>e.key):[],done:Object.keys(S.done),
