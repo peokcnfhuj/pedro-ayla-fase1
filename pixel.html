@@ -1338,14 +1338,49 @@ function enterDoor(doorX,doorY,cb,dir){
 /* Escada do Riviera (ordem 11/12 22:37): subir/descer ANDANDO pelos degraus,
    sem teleporte seco — Pedro na frente, Ayla logo atrás no mesmo caminho,
    fade só no fim para trocar de cena (térreo <-> mezanino). */
-function startStairs(path,cb){
+function startStairs(path,cb,opts){
   if(!SC||SC.stairAnim) return;
-  const pts=path.map(q=>({x:q[0]-8,y:q[1]-20}));
+  opts=opts||{};
+  /* caminho = centro dos degraus desenhados (conferido sobre a imagem,
+     ordem 11/12 23:45: ele subia fora da escada). Curva suave Catmull-Rom
+     pelos pontos para acompanhar a curva da escada sem quinas. */
+  const raw=path.map(q=>({x:q[0]-8,y:q[1]-20}));
+  const pts=[];
+  for(let i=0;i<raw.length-1;i++){
+    const p0=raw[Math.max(0,i-1)],p1=raw[i],p2=raw[i+1],p3=raw[Math.min(raw.length-1,i+2)];
+    for(let j=0;j<8;j++){ const t=j/8,t2=t*t,t3=t2*t;
+      pts.push({x:0.5*((2*p1.x)+(-p0.x+p2.x)*t+(2*p0.x-5*p1.x+4*p2.x-p3.x)*t2+(-p0.x+3*p1.x-3*p2.x+p3.x)*t3),
+                y:0.5*((2*p1.y)+(-p0.y+p2.y)*t+(2*p0.y-5*p1.y+4*p2.y-p3.y)*t2+(-p0.y+3*p1.y-3*p2.y+p3.y)*t3)}); }
+  }
+  pts.push(raw[raw.length-1]);
   const seg=[]; let total=0;
   for(let i=1;i<pts.length;i++){ const d=Math.hypot(pts[i].x-pts[i-1].x,pts[i].y-pts[i-1].y);
     seg.push(d); total+=d; }
-  SC.stairAnim={pts,seg,total,d:0,cb,phase:0};
+  SC.stairAnim={pts,seg,total,d:0,cb,phase:0,
+    scaleFrom:opts.scaleFrom!=null?opts.scaleFrom:1,
+    scaleTo:opts.scaleTo!=null?opts.scaleTo:1,rail:opts.rail||null};
   SC.lock=1; P.pose='stand'; if(F.active) F.pose='stand';
+}
+/* Grade da frente da escada redesenhada SOBRE quem sobe/desce: recorta do
+   fundo só os pixels da grade (barras escuras + corrimão de madeira) dentro
+   da faixa da grade, para o personagem ficar atrás dela onde o desenho manda. */
+function stairRailCanvas(poly){
+  const key=SC.name+'|'+poly.flat().join(',');
+  if(SC._railKey===key) return SC._railCv;
+  const c=document.createElement('canvas'); c.width=VW; c.height=VH;
+  const g=c.getContext('2d'); g.drawImage(SC.bg,0,0,VW,VH);
+  try{
+    const id=g.getImageData(0,0,VW,VH), px=id.data;
+    for(let y=0;y<VH;y++) for(let x=0;x<VW;x++){
+      const i=(y*VW+x)*4, r=px[i], gg=px[i+1], b=px[i+2];
+      const barra=(r<78&&gg<66&&b<84);
+      const corrimao=(r>118&&r>gg+34&&gg>62&&gg<138&&b<92);
+      if(!pointInPoly(x,y,poly)||(!barra&&!corrimao)) px[i+3]=0;
+    }
+    g.putImageData(id,0,0);
+  }catch(e){ g.clearRect(0,0,VW,VH); /* canvas sujo (file://): sem grade por cima,
+     nunca redesenhar o fundo inteiro sobre os personagens */ }
+  SC._railKey=key; SC._railCv=c; return c;
 }
 function stairPos(a,d){
   d=clamp(d,0,a.total);
@@ -1377,10 +1412,13 @@ function updateStairs(dt){
         F.dir=Math.abs(fp.dx)>Math.abs(fp.dy)?(fp.dx>0?'right':'left'):(fp.dy>0?'down':'up'); }
       else F.moving=false;
     }
+    const scAt=(dd)=>a.scaleFrom+(a.scaleTo-a.scaleFrom)*clamp(dd/a.total,0,1);
+    P.stairScale=scAt(a.d); if(F.active) F.stairScale=scAt(a.d-30);
     if(a.d>=a.total+30){ a.phase=1; P.moving=false; if(F.active) F.moving=false; }
   } else {
     SC.fade=Math.min(1,SC.fade+dt*3.2);
-    if(SC.fade>=1){ const cb=a.cb; SC.stairAnim=null; SC.lock=0; SC.fade=0; cb&&cb(); }
+    if(SC.fade>=1){ const cb=a.cb; SC.stairAnim=null; SC.lock=0; SC.fade=0;
+      P.stairScale=1; F.stairScale=1; cb&&cb(); }
   }
 }
 /* Ayla seguidora (bugs2): antes ela ia em LINHA RETA até um ponto atrás do
@@ -1639,10 +1677,11 @@ function tickWalk(t){
   const queue=[];
   (SC.elementos||[]).forEach(el=>queue.push({y:el.y,fn:()=>drawElemento(el)}));
   (SC.actors||[]).forEach(a=>queue.push({y:a.baseY!=null?a.baseY:999,fn:()=>a(SC.t)}));
-  if(F.active) queue.push({y:F.y+20,fn:()=>drawWalker('ayla',F.x,F.y,F.dir,F.frame,SC.charScale,F.pose,null,{moving:F.moving,dist:F.dist})});
-  queue.push({y:P.y+20,fn:()=>drawWalker('pedro',P.x,P.y,P.dir,P.frame,SC.charScale,P.pose,P.carrying,{moving:P.moving,dist:P.dist})});
+  if(F.active) queue.push({y:F.y+20,fn:()=>drawWalker('ayla',F.x,F.y,F.dir,F.frame,SC.charScale*(F.stairScale||1),F.pose,null,{moving:F.moving,dist:F.dist})});
+  queue.push({y:P.y+20,fn:()=>drawWalker('pedro',P.x,P.y,P.dir,P.frame,SC.charScale*(P.stairScale||1),P.pose,P.carrying,{moving:P.moving,dist:P.dist})});
   (SC.critters||[]).forEach(c=>queue.push({y:c.kind==='bird'?-50+c.y:600+c.y,fn:()=>drawCritter(c)}));
   queue.sort((a,b)=>a.y-b.y).forEach(q=>q.fn());
+  if(SC.stairAnim&&SC.stairAnim.rail) ctx.drawImage(stairRailCanvas(SC.stairAnim.rail),0,0,VW,VH);
   // profundidade só pela fila baseY: recorte de primeiro plano foi removido
   // (cortava o corpo e deixava só a cabeça / sumia com quem sentava — bug 11/12)
   drawObjectiveArrow(SC.t);
@@ -2064,7 +2103,7 @@ function interiorFase6(restore){
     pushEntrega();
   }}); };
   walkScene({ name:'riviera-terreo', bg:bgRiviera(),
-    px:voltando?360:232, py:voltando?214:240, dir:voltando?'down':'up',
+    px:voltando?358:232, py:voltando?162:240, dir:voltando?'down':'up',
     bounds:[22,448,116,250], charScale:1.16,
     obj:etapa===2?'Fase 6/8 · Pegue os drinks no balcão':etapa===3?'Fase 6/8 · Leve os drinks à mesa':
         etapa>=4?'Fase 6/8 · Leia o neon da parede':'Fase 6/8 · Riviera: sente-se à mesa',
@@ -2072,7 +2111,7 @@ function interiorFase6(restore){
               etapa===3?{x:288,y:196,label:'Levar os drinks para a mesa'}:
               etapa>=4?{x:84,y:190,label:'Ler o neon da parede'}:null,
     carrying:etapa===3?'drinks':null,
-    follower:true, fx:voltando?366:262, fy:voltando?232:244,
+    follower:true, fx:voltando?350:262, fy:voltando?144:244,
     solids:[
       {x:58,y:112,w:206,h:66},     // balcão curvo + banquetas
       {x:104,y:66,w:116,h:64},     // prateleiras/pilar do bar
@@ -2138,8 +2177,15 @@ function interiorFase6(restore){
       }},
       {x:356,y:188,r:26,label:'Subir para o mezanino',done:false,fn(){
         sndClick();
-        startStairs([[356,188],[378,162],[404,132],[430,102],[448,74]],
-          ()=>mezaninoFase6({etapa,drinkNome}));
+        /* centro dos degraus desenhados: corredor ao lado da mesa, degraus
+           de baixo, curva e lance de cima até o patamar (11/12 23:45) */
+        startStairs([[356,190],[366,178],[365,165],[358,154],[354,143],[354,132],
+                     [360,121],[370,112],[386,103],[402,94],[417,85],[428,73],
+                     [432,60],[437,48],[435,37]],
+          ()=>mezaninoFase6({etapa,drinkNome}),
+          {scaleFrom:1,scaleTo:0.86,
+           rail:[[374,138],[386,116],[406,94],[428,72],[446,50],[453,32],
+                 [459,32],[459,72],[443,94],[421,116],[399,138],[385,158],[376,158]]});
       }},
       {x:84,y:190,r:34,label:'Ler o neon da parede',done:false,fn(){
         if(etapa<4){ hint('Primeiro sente-se à mesa com ela ♥',3000); return; }
@@ -2161,11 +2207,11 @@ function interiorFase6(restore){
    curva e parede de tijolo de vidro com o neon de palmeira. Sobe e desce
    andando pela escada, Ayla junto; objetivos da fase ficam guardados. */
 function mezaninoFase6(state){
-  walkScene({ name:'riviera-mezanino', bg:bgMezanino(), px:430, py:148, dir:'left',
+  walkScene({ name:'riviera-mezanino', bg:bgMezanino(), px:407, py:152, dir:'left',
     bounds:[24,456,118,252], charScale:1.16,
     obj:'Fase 6/8 · Mezanino do Riviera',
     objective:{x:138,y:182,label:'Ver o neon de palmeira'},
-    follower:true, fx:444, fy:160,
+    follower:true, fx:422, fy:164,
     walkPoly:[[35,175],[90,158],[150,150],[210,140],[300,132],[390,130],[445,145],
               [460,175],[460,252],[425,252],[405,205],[360,190],[280,205],[190,225],
               [120,242],[55,235],[30,205]],
@@ -2188,16 +2234,21 @@ function mezaninoFase6(state){
       ctx.fillStyle=ng; ctx.fillRect(80,10,180,170);
     },
     points:[
-      {x:438,y:176,r:26,label:'Descer para o térreo',done:false,fn(){
+      {x:420,y:172,r:26,label:'Descer para o térreo',done:false,fn(){
         sndClick();
-        startStairs([[438,176],[444,204],[440,232],[434,252]],
-          ()=>interiorFase6(state));
+        /* centro dos degraus desenhados do mezanino, seguindo a curva */
+        startStairs([[420,172],[430,184],[437,198],[440,213],[437,228],
+                     [430,243],[420,257],[414,268]],
+          ()=>interiorFase6(state),
+          {scaleFrom:0.9,scaleTo:1.04,
+           rail:[[452,150],[460,180],[458,215],[446,248],[432,270],
+                 [417,270],[433,244],[443,214],[445,182],[441,156]]});
       }},
       {x:138,y:182,r:30,label:'Ver o neon de palmeira',done:false,fn(){
         this.done=true; sndClick();
         sayAll([{who:'Ayla',text:'Olha esse mezanino... a grade, as poltronas rosas, o neon de palmeira!'},
                 {who:'Pedro',text:'De cima dá pra ver o bar inteiro. A gente desce quando você quiser.'}],
-          ()=>setObjective(438,176,'Descer para o térreo'));
+          ()=>setObjective(420,172,'Descer para o térreo'));
       }}]});
   hint('Mezanino do Riviera ♥ desça pela escada quando quiser',4200);
 }
@@ -2540,7 +2591,7 @@ $('btnRejogar').addEventListener('click',()=>{ sndClick();
   S.livre=false; startEntrega._dlg=false; show('scr-title'); });
 
 /* ---------- debug / auditoria ---------- */
-window.GAME_DEBUG={ version:'2.3-mezanino', S, P, F, FASES, CONFIG, show, startFase, completeFase,
+window.GAME_DEBUG={ version:'2.4-escada-certa', S, P, F, FASES, CONFIG, show, startFase, completeFase,
   canStand:(x,y)=>SC?canStand(x,y):true,
   scene:()=>SC?{bounds:SC.bounds,solids:SC.solids,points:SC.points.map(p=>({x:p.x,y:p.y,r:p.r,done:p.done,label:p.label}))}:null,
   camera:()=>({viewW:CAM.viewW,viewH:CAM.viewH,x:CAM.x,y:CAM.y,zoom:CAM.zoom}),
@@ -2549,6 +2600,8 @@ window.GAME_DEBUG={ version:'2.3-mezanino', S, P, F, FASES, CONFIG, show, startF
     pose:P.pose,carrying:P.carrying,
     ayla:F.active?{x:F.x,y:F.y,dir:F.dir,frame:F.frame,pose:F.pose,moving:!!F.moving,dist:F.dist}:null,
     pedro:{x:P.x,y:P.y,dir:P.dir,frame:P.frame,moving:!!P.moving,dist:P.dist},charScale:SC?SC.charScale:1,
+    stair:(SC&&SC.stairAnim)?{d:SC.stairAnim.d,total:SC.stairAnim.total,phase:SC.stairAnim.phase,
+      pedroScale:P.stairScale||1,aylaScale:F.stairScale||1}:null,
     objective:SC?currentObjective():null,
     canvas:{w:cv.width,h:cv.height},
     drive:window.__drive?{speed:window.__drive.speed,dist:window.__drive.dist,
