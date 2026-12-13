@@ -1,0 +1,30 @@
+{
+ "name": "Pedro & Ayla — Um Jogo de Amor",
+ "short_name": "Pedro & Ayla",
+ "description": "Um jogo de amor em pixel art: 8 fases, 1 noite inesquecivel.",
+ "lang": "pt-BR",
+ "start_url": "kimi.html",
+ "scope": ".",
+ "display": "standalone",
+ "orientation": "any",
+ "background_color": "#1a0a18",
+ "theme_color": "#e83e7c",
+ "icons": [
+  {
+   "src": "kimi-icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "kimi-icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "kimi-icon-maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
