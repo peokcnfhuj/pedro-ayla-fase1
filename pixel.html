@@ -1396,6 +1396,83 @@ function canStand(x,y){
   if(hitSolid(x,y)) return false;
   return true;
 }
+/* Deslize de canto (ordem Reis 13/12 06:42: "liberar a área toda e livrar
+   o jogo de qualquer bug" — no mezanino um lado passava e o outro travava):
+   empurrando reto/diagonal contra a quina de um móvel, o personagem desliza
+   ao redor dela em vez de travar encostado. Só desliza se houver abertura
+   de verdade a até 26px na perpendicular; parede longa continua parede.
+   Não aumenta a velocidade: o deslize consome o passo do frame. */
+function tryMove(obj,dx,dy){
+  const mag=Math.hypot(dx,dy); if(!mag) return;
+  const ox0=obj.x, oy0=obj.y;
+  const steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/2));
+  const sx=dx/steps, sy=dy/steps;
+  const OFFS=[3,-3,6,-6,9,-9,12,-12,15,-15,18,-18,22,-22,26,-26];
+  for(let i=0;i<steps;i++){
+    let movedX=false, movedY=false;
+    if(sx){ if(canStand(obj.x+sx,obj.y)){ obj.x+=sx; movedX=true; } }
+    if(sy){ if(canStand(obj.x,obj.y+sy)){ obj.y+=sy; movedY=true; } }
+    /* Deslize só na direção perpendicular que o jogador também empurra
+       (empurrão reto: os dois lados, abertura mais perto). Sem isso, o
+       deslize cancelava o avanço na diagonal contra a face de um móvel. */
+    if(sx&&!movedX){
+      for(const o of OFFS){
+        if(Math.abs(sy)>=Math.abs(sx)*0.35&&Math.sign(o)!==Math.sign(sy)) continue;
+        if(canStand(obj.x+sx,obj.y+o)){
+          const slide=Math.sign(o)*Math.min(Math.abs(o),Math.abs(sx)+0.6);
+          if(canStand(obj.x,obj.y+slide)) obj.y+=slide;
+          if(canStand(obj.x+sx,obj.y)){ obj.x+=sx; movedX=true; }
+          break;
+        }
+      }
+    }
+    if(sy&&!movedY){
+      for(const o of OFFS){
+        if(Math.abs(sx)>=Math.abs(sy)*0.35&&Math.sign(o)!==Math.sign(sx)) continue;
+        if(canStand(obj.x+o,obj.y+sy)){
+          const slide=Math.sign(o)*Math.min(Math.abs(o),Math.abs(sy)+0.6);
+          if(canStand(obj.x+slide,obj.y)) obj.x+=slide;
+          if(canStand(obj.x,obj.y+sy)){ obj.y+=sy; movedY=true; }
+          break;
+        }
+      }
+    }
+  }
+  /* Encostado de frente (grade/parede inclinada, canto côncavo): desliza
+     ao longo da borda girando a direção do empurrão, mesma velocidade,
+     em vez de travar parado com o joystick empurrado. */
+  if(Math.hypot(obj.x-ox0,obj.y-oy0)<mag*0.35){
+    let best=null;
+    for(const deg of [-30,30,-45,45,-60,60]){
+      const a=deg*Math.PI/180, ca=Math.cos(a), sa=Math.sin(a);
+      const cx=dx*ca-dy*sa, cy=dx*sa+dy*ca;
+      const px=obj.x, py=obj.y;
+      if(canStand(obj.x+cx,obj.y)) obj.x+=cx;
+      if(canStand(obj.x,obj.y+cy)) obj.y+=cy;
+      const got=Math.hypot(obj.x-px,obj.y-py);
+      if(got>=mag*0.7){ best=[obj.x,obj.y]; break; }
+      if(!best||got>best[2]) best=[obj.x,obj.y,got];
+      obj.x=px; obj.y=py;
+    }
+    if(best&&best[2]!==undefined&&best[2]<mag*0.35){ /* nenhum deslize útil: fica */ }
+    else if(best){ obj.x=best[0]; obj.y=best[1]; }
+  }
+  /* Teto de velocidade: deslize+avanço nunca passa do passo do frame
+     (sem isso o personagem disparava ao contornar móvel). Se o vetor
+     encurtado cair dentro do móvel (quina exata), gira o passo até achar
+     saída livre com a mesma magnitude, em vez de parar. */
+  const disp=Math.hypot(obj.x-ox0,obj.y-oy0);
+  if(disp>mag){
+    const ux=(obj.x-ox0)/disp, uy=(obj.y-oy0)/disp;
+    let placed=false;
+    for(const deg of [0,-15,15,-30,30,-45,45,-60,60,-90,90]){
+      const a=deg*Math.PI/180, ca=Math.cos(a), sa=Math.sin(a);
+      const nx=ox0+(ux*ca-uy*sa)*mag, ny=oy0+(ux*sa+uy*ca)*mag;
+      if(canStand(nx,ny)){ obj.x=nx; obj.y=ny; placed=true; break; }
+    }
+    if(!placed){ obj.x=ox0; obj.y=oy0; }
+  }
+}
 function walkScene(o){
   show('scr-play'); hud(o.obj||('Fase '+S.fase+'/'+CONFIG.totalFases));
   P.x=o.px; P.y=o.py; P.dir=o.dir||'down'; P.frame=0; P.dist=0; P.pose='stand';
@@ -1452,7 +1529,7 @@ function startStairs(path,cb,opts){
     pOff:{x:P.x-pts[0].x,y:P.y-pts[0].y},fBlend:60};
   const _off=Math.max(Math.hypot(SC.stairAnim.pOff.x,SC.stairAnim.pOff.y),
     SC.stairAnim.fOff?Math.hypot(SC.stairAnim.fOff.x,SC.stairAnim.fOff.y):0);
-  SC.stairAnim.fBlend=Math.max(60,_off*3.5);
+  SC.stairAnim.fBlend=Math.max(90,_off*5); /* blend longo: sem disparada na escada */
   SC.lock=1; P.pose='stand'; if(F.active) F.pose='stand';
 }
 /* Grade da frente da escada redesenhada SOBRE quem sobe/desce: recorta do
@@ -1644,10 +1721,7 @@ function updateFollower(dt){
   if(d<1.5){ F.moving=false; return; }
   const sp=clamp(dP*2.0,50,70);
   const ox=F.x, oy=F.y;
-  const nx=F.x+dx/d*Math.min(sp*dt,d), ny=F.y+dy/d*Math.min(sp*dt,d);
-  if(canStand(nx,ny)){ F.x=nx; F.y=ny; }
-  else if(canStand(nx,F.y)) F.x=nx;
-  else if(canStand(F.x,ny)) F.y=ny;
+  tryMove(F,dx/d*Math.min(sp*dt,d),dy/d*Math.min(sp*dt,d));
   const moved=Math.hypot(F.x-ox,F.y-oy);
   if(moved>0.02){
     F.moving=true; F.dist+=moved;
@@ -1830,10 +1904,9 @@ function tickWalk(t){
       const v=inputVec();
       if((v.x||v.y)&&P.pose!=='sit'){
         const ox=P.x, oy=P.y;
-        const nx=clamp(P.x+v.x*P.speed*dt,SC.bounds[0],SC.bounds[1]);
-        const ny=clamp(P.y+v.y*P.speed*dt,SC.bounds[2],SC.bounds[3]);
-        if(canStand(nx,P.y)) P.x=nx;
-        if(canStand(P.x,ny)) P.y=ny;
+        const tx=clamp(P.x+v.x*P.speed*dt,SC.bounds[0],SC.bounds[1]);
+        const ty=clamp(P.y+v.y*P.speed*dt,SC.bounds[2],SC.bounds[3]);
+        tryMove(P,tx-P.x,ty-P.y);
         walkStep(dt,v.x,v.y,Math.hypot(P.x-ox,P.y-oy));
       } else if(!(v.x||v.y)){ P.frame=0; P.moving=false; }
       SC.update&&SC.update(dt);
@@ -1944,8 +2017,8 @@ function startFase1(){
     critters:[{kind:'bird',img:'passaroAzul',x:150,y:52,area:[30,450,26,96]},
               {kind:'bird',img:'passaroRosa',x:300,y:40,area:[30,450,22,88]},
               {kind:'bird',img:'passaroAmarelo',x:390,y:66,area:[30,450,30,100]}],
-    solids:[{x:24,y:196,w:22,h:44},{x:96,y:204,w:74,h:16},{x:210,y:206,w:52,h:20},
-            {x:352,y:206,w:44,h:20},{x:404,y:200,w:30,h:26}],
+    solids:[{x:30,y:202,w:12,h:32},{x:108,y:210,w:52,h:10},{x:220,y:212,w:34,h:10},
+            {x:360,y:212,w:30,h:10},{x:410,y:206,w:20,h:18}],
     points:[{x:292,y:222,r:24,entrar:true,label:'Entrar em casa',done:false,fn(){
       this.done=true;
       enterDoor(292,222,()=>interiorFase1(),'up');
@@ -1955,19 +2028,19 @@ function interiorFase1(){
   // fileiras de mesas/PCs/cadeiras sólidas; PC livre (FREE) em x≈190
   const solids=[];
   // fileira do fundo (mesas y≈30-58, cadeiras abaixo)
-  solids.push({x:18,y:26,w:196,h:34},{x:268,y:26,w:96,h:34},{x:368,y:18,w:88,h:52});
+  solids.push({x:30,y:34,w:172,h:20},{x:278,y:34,w:76,h:20},{x:378,y:26,w:68,h:36});
   // fileira do meio
-  solids.push({x:18,y:84,w:196,h:48},{x:268,y:84,w:196,h:48});
+  solids.push({x:30,y:92,w:172,h:32},{x:278,y:92,w:176,h:32});
   // fileira da frente (com o FREE)
-  solids.push({x:18,y:150,w:196,h:48},{x:268,y:150,w:196,h:48});
+  solids.push({x:30,y:158,w:172,h:24},{x:278,y:158,w:176,h:24});
   // fileira de baixo + porta + balcão
-  solids.push({x:18,y:216,w:142,h:40},{x:172,y:214,w:38,h:52},{x:270,y:214,w:38,h:52},{x:376,y:214,w:88,h:48}); // vão da porta livre no centro
+  solids.push({x:30,y:230,w:120,h:20},{x:180,y:230,w:24,h:28},{x:278,y:230,w:24,h:28},{x:386,y:230,w:68,h:24}); // vão da porta livre no centro
   walkScene({ bg:bgLanhouse(), px:232, py:244, dir:'up', bounds:[14,450,58,248],
     obj:'Fase 1/8 · Pegue o celular',
     solids,
     elementos:[ {key:'gato',x:238,y:206,h:22,anim:'breathe'} ],
     drawExtra:()=>{ if(P.pose!=='sit') drawChairBack(190,211); }, // cadeira esperando no PC livre
-    points:[{x:190,y:210,r:28,label:'Pegar o celular',done:false,fn(){
+    points:[{x:202,y:212,r:34,label:'Pegar o celular',done:false,fn(){
       this.done=true; sndClick();
       startSitAnim([{obj:P,x:182,y:190,dir:'up'}],()=>{
         sayAll([{who:'Pedro',text:'Em casa, no celular... vou abrir o Instagram.'},
@@ -2034,15 +2107,15 @@ function startFase3(){
   walkScene({ bg:bgQuarto(), px:150, py:216, dir:'up', bounds:[36,436,150,246], charScale:1.55, // quarto em close: personagem proporcional à cama/mesa (bugs2)
     obj:'Fase 3/8 · Quarto do Pedro: prepare-se',
     // piso isométrico do quarto: só dentro do chão, nunca na borda/fora
-    walkPoly:[[44,214],[120,178],[214,150],[330,164],[436,206],[400,244],[210,258],[84,244]],
+    walkPoly:[[36,210],[112,170],[210,142],[334,156],[442,202],[406,250],[210,262],[76,250]],
     solids:[
-      {x:40,y:92,w:76,h:112},     // guarda-roupa
-      {x:112,y:116,w:44,h:58},    // criado-mudo
-      {x:150,y:72,w:156,h:104},   // cama
-      {x:322,y:112,w:82,h:62},    // mesa/setup gamer
-      {x:398,y:104,w:44,h:112},   // espelho
-      {x:76,y:196,w:52,h:34},     // livros/planta no chão
-      {x:330,y:168,w:38,h:26}],   // cadeira gamer
+      {x:48,y:100,w:60,h:92},     // guarda-roupa
+      {x:120,y:124,w:32,h:42},    // criado-mudo
+      {x:162,y:82,w:132,h:84},    // cama
+      {x:332,y:120,w:64,h:46},    // mesa/setup gamer
+      {x:406,y:112,w:30,h:96},    // espelho
+      {x:86,y:202,w:36,h:22},     // livros/planta no chão
+      {x:338,y:174,w:28,h:18}],   // cadeira gamer
     elementos:[ {key:'coracao',x:352,y:84,h:16,anim:'pulse'} ],
     points:[
       mk(196,196,'Pegar o grimório','Meu grimório... um feitiço de sorte para hoje.'),
@@ -2200,14 +2273,14 @@ function startFase5(){
               {kind:'bird',img:'passaroAzul',x:240,y:52,area:[30,450,24,92]},
               {kind:'bird',img:'passaroAmarelo',x:380,y:40,area:[30,450,22,84]}],
     solids:[
-      {x:44,y:196,w:52,h:26},      // tronco da árvore
-      {x:128,y:196,w:104,h:14},    // cerca/flores esquerda
-      {x:288,y:196,w:80,h:14},     // banco/jardim
-      {x:360,y:188,w:76,h:30},     // bicicleta
-      {x:150,y:222,w:26,h:24},     // caixa de correio
-      {x:0,y:232,w:196,h:38},      // cerca da frente (esquerda do portão)
-      {x:284,y:232,w:100,h:38},    // cerca da frente (direita do portão)
-      {x:388,y:220,w:56,h:36}],    // carro cinza estacionado
+      {x:54,y:202,w:32,h:16},      // tronco da árvore
+      {x:138,y:202,w:84,h:8},      // cerca/flores esquerda
+      {x:298,y:202,w:60,h:8},      // banco/jardim
+      {x:372,y:196,w:52,h:18},     // bicicleta
+      {x:158,y:228,w:14,h:16},     // caixa de correio
+      {x:0,y:232,w:196,h:18},      // cerca da frente (esquerda do portão)
+      {x:284,y:232,w:100,h:18},    // cerca da frente (direita do portão)
+      {x:398,y:228,w:40,h:22}],    // carro cinza estacionado
     drawExtra:(t)=>{ drawCar(408,238,Math.PI/2,'cinza',0.92); },
     points:[
       {x:240,y:208,r:26,entrar:true,label:'Bater na porta',done:false,fn(){
@@ -2237,13 +2310,13 @@ function startFase6(){
     follower:true, fx:20, fy:200,
     critters:[{kind:'bird',img:'passaroRosa',x:180,y:44,area:[30,450,22,86]},
               {kind:'butterfly',img:'borboletaAmarela',x:250,y:150,area:[40,440,110,210]}],
-    solids:[{x:0,y:118,w:480,h:36},          // bares/lojas do fundo
-            {x:18,y:160,w:64,h:28},          // mesas esquerda
-            {x:118,y:186,w:52,h:28},         // mesas centro-esquerda
-            {x:238,y:162,w:64,h:30},         // mesas centro
-            {x:318,y:168,w:58,h:52},         // abrigo do metrô
-            {x:384,y:142,w:52,h:56},         // banca
-            {x:96,y:150,w:44,h:22}],
+    solids:[{x:0,y:124,w:480,h:24},          // bares/lojas do fundo
+            {x:28,y:166,w:46,h:18},          // mesas esquerda
+            {x:128,y:192,w:36,h:18},         // mesas centro-esquerda
+            {x:248,y:168,w:46,h:20},         // mesas centro
+            {x:328,y:176,w:40,h:36},         // abrigo do metrô
+            {x:394,y:150,w:36,h:42},         // banca
+            {x:104,y:156,w:30,h:14}],
     drawExtra:()=>{ drawSign(288,214,'R. AUGUSTA','AV. PAULISTA →'); },
     points:[{x:446,y:206,r:28,label:'Seguir para a Av. Paulista',done:false,fn(){
       this.done=true; sndClick();
@@ -2258,11 +2331,10 @@ function paulistaFase6(){
     follower:true, fx:14, fy:236,
     critters:[{kind:'bird',img:'passaroAzul',x:250,y:46,area:[30,450,22,90]},
               {kind:'bird',img:'passaroAmarelo',x:390,y:62,area:[30,450,26,96]}],
-    solids:[{x:0,y:104,w:154,h:44},          // prédio/Riviera (fachada)
-            {x:166,y:192,w:16,h:30},         // palmeira vermelha
-            {x:196,y:140,w:94,h:54},         // entrada do metrô
-            {x:282,y:196,w:8,h:22},          // poste da placa
-            {x:330,y:150,w:10,h:40}],        // semáforo
+    solids:[{x:0,y:112,w:146,h:34},          // prédio/Riviera (fachada)
+            {x:172,y:198,w:10,h:20},         // palmeira vermelha
+            {x:206,y:148,w:76,h:40},         // entrada do metrô
+            {x:334,y:158,w:8,h:28}],         // semáforo
     drawExtra:()=>{ drawSign(286,222,'AV. PAULISTA','R. DA CONSOLAÇÃO'); },
     points:[{x:164,y:156,r:26,entrar:true,label:'Entrar no Riviera',done:false,fn(){
       this.done=true;
@@ -2322,15 +2394,15 @@ function interiorFase6(restore){
   walkScene({ name:'riviera-terreo', bg:bgRiviera(),
     px:descendo?424:voltando?358:232, py:descendo?32:voltando?162:240,
     dir:descendo?'left':voltando?'down':'up',
-    bounds:[22,448,116,250], charScale:1.16,
+    bounds:[18,452,110,252], charScale:1.16,
     obj:hudAtual(), objective:objetivoAtual(),
     carrying:etapa===3?'drinks':null,
     follower:true, fx:descendo?424:voltando?350:262, fy:descendo?32:voltando?144:244,
     solids:[
-      {x:58,y:112,w:206,h:66},     // balcão curvo + banquetas
-      {x:104,y:66,w:116,h:64},     // prateleiras/pilar do bar
-      {x:36,y:196,w:66,h:52},      // mesa/booth canto esquerdo
-      {x:116,y:206,w:64,h:46},     // mesa inferior esquerda
+      {x:70,y:120,w:184,h:50},     // balcão curvo + banquetas
+      {x:116,y:74,w:92,h:48},      // prateleiras/pilar do bar
+      {x:48,y:204,w:44,h:36},      // mesa/booth canto esquerdo
+      {x:128,y:214,w:42,h:32},     // mesa inferior esquerda
       /* Travamento 12/12 19:31: os sólidos antigos eram maiores que os
          móveis e se encostavam — mesa do casal (296..358×162..214) +
          escada (330..458×104..178) + mesa inferior (282..346×206..252)
@@ -2338,11 +2410,11 @@ function interiorFase6(restore){
          em x≈291 e não passava, e pelo sul caía no canto entre as duas
          mesas; o botão ⬆ Subir nunca aparecia. Agora sólido = tampo da
          mesa, corredor largo ao sul e a leste até o pé da escada. */
-      {x:308,y:174,w:38,h:30},     // mesa do casal (só o tampo)
-      {x:300,y:218,w:38,h:30},     // mesa inferior direita (só o tampo)
-      {x:398,y:210,w:62,h:42},     // mesa/booth inferior direito
-      {x:308,y:88,w:58,h:38},      // piano
-      {x:366,y:100,w:92,h:62}],    // escada (degraus de cima; pé livre)
+      {x:314,y:180,w:28,h:20},     // mesa do casal (só o tampo)
+      {x:306,y:224,w:28,h:20},     // mesa inferior direita (só o tampo)
+      {x:408,y:218,w:42,h:28},     // mesa/booth inferior direito
+      {x:318,y:96,w:40,h:26},      // piano
+      {x:380,y:108,w:78,h:48}],    // escada (degraus de cima; pé livre)
     elementos:[ {key:'coracao',x:326,y:140,h:18,anim:'pulse'} ],
     drawExtra:(t)=>{
       // cadeiras da mesa são as do fundo; cadeira desenhada só sob quem senta
@@ -2459,23 +2531,25 @@ function interiorFase6(restore){
    andando pela escada, Ayla junto; objetivos da fase ficam guardados. */
 function mezaninoFase6(state){
   walkScene({ name:'riviera-mezanino', bg:bgMezanino(), px:407, py:152, dir:'left',
-    bounds:[24,456,118,252], charScale:1.16,
+    bounds:[20,458,112,254], charScale:1.16,
     obj:state.mezVisto?'Fase 6/8 · Mezanino: desça quando quiser':'Fase 6/8 · Mezanino: veja o neon de palmeira',
     objective:state.mezVisto?{x:420,y:172,label:'Descer para o térreo'}:{x:138,y:182,label:'Ver o neon de palmeira'},
     follower:true, fx:422, fy:164,
-    walkPoly:[[35,175],[90,158],[150,150],[210,140],[300,132],[390,130],[445,145],
-              [460,175],[460,252],[425,252],[410,212],[365,206],[280,205],[190,225],
-              [120,242],[55,235],[30,205]],
+    walkPoly:[[28,168],[84,150],[150,142],[210,132],[300,124],[390,122],[448,138],
+              [462,170],[462,254],[420,254],[412,226],[370,222],[280,220],[190,234],
+              [118,246],[48,240],[24,200]],
+    /* Sólidos só no núcleo do móvel (13/12 06:42: um lado passava, o outro
+       travava — poltronas/mesas selavam as faixas leste-oeste). Com o
+       deslize de canto, empurrar reto contorna qualquer móvel daqui. */
     solids:[
-      {x:66,y:160,w:58,h:32},      // poltronas + mesa esquerda
-      {x:150,y:140,w:48,h:34},     // carrinho de drinks
-      {x:220,y:104,w:80,h:44},     // booth central + mesa
-      {x:310,y:98,w:76,h:42},      // booth direito
-      {x:386,y:104,w:72,h:46},     // booth da ponta
-      {x:206,y:186,w:54,h:32},     // mesa junto à grade (centro)
-      {x:314,y:184,w:24,h:10},     // mesa junto à grade (direita): só o pedestal — sólido grande selava a passagem p/ a escada (bug 13/12: travava sem conseguir descer)
-      {x:82,y:210,w:62,h:32},      // mesa junto à grade (esquerda)
-      {x:198,y:132,w:16,h:24}],    // planta
+      {x:76,y:168,w:38,h:18},      // poltronas + mesa esquerda (núcleo)
+      {x:162,y:148,w:26,h:12},     // carrinho de drinks (núcleo)
+      {x:240,y:112,w:44,h:14},     // booth central + mesa (núcleo)
+      {x:328,y:106,w:42,h:12},     // booth direito (núcleo)
+      {x:402,y:112,w:40,h:14},     // booth da ponta (núcleo)
+      {x:222,y:194,w:24,h:10},     // mesa junto à grade (centro, núcleo)
+      {x:320,y:188,w:14,h:8},      // mesa junto à grade (direita): só o pedestal
+      {x:96,y:218,w:36,h:16}],     // mesa junto à grade (esquerda, núcleo)
     elementos:[ {key:'coracao',x:168,y:118,h:16,anim:'pulse'} ],
     drawExtra:(t)=>{
       const flick=(Math.sin(t*23)>0.96)?0.35:1;
@@ -2516,8 +2590,8 @@ function startFase7(){
   walkScene({ bg:bgDocesExt(), px:172, py:238, dir:'right', bounds:[16,448,222,250],
     obj:'Fase 7/8 · Loja de doces: entre',
     elementos:[ {key:'balaoCoracao',x:330,y:96,anim:'bob'} ],
-    solids:[{x:28,y:206,w:62,h:34},{x:84,y:214,w:74,h:28},{x:292,y:210,w:84,h:32},
-            {x:392,y:206,w:62,h:34}],
+    solids:[{x:38,y:212,w:44,h:24},{x:94,y:220,w:56,h:18},{x:302,y:216,w:66,h:22},
+            {x:402,y:212,w:44,h:24}],
     points:[{x:240,y:240,r:24,entrar:true,label:'Entrar na loja de doces',done:false,fn(){
       this.done=true;
       enterDoor(240,242,()=>interiorFase7(),'up');
@@ -2527,14 +2601,14 @@ function interiorFase7(){
   walkScene({ bg:bgDoces(), px:232, py:242, dir:'up', bounds:[20,446,66,250], charScale:1.34,
     obj:'Fase 7/8 · Escolha a cesta',
     solids:[
-      {x:16,y:54,w:448,h:34},       // prateleiras do fundo
-      {x:92,y:82,w:64,h:44},        // expositor esquerdo
-      {x:188,y:84,w:204,h:44},      // balcão/vitrines
-      {x:164,y:146,w:152,h:60},     // mesa das cestas
-      {x:88,y:146,w:42,h:78},       // prateleira esquerda
-      {x:350,y:146,w:42,h:78},      // prateleira direita
-      {x:8,y:132,w:44,h:104},       // lateral esquerda
-      {x:428,y:132,w:44,h:104}],    // lateral direita
+      {x:24,y:60,w:432,h:24},       // prateleiras do fundo
+      {x:100,y:90,w:50,h:32},       // expositor esquerdo
+      {x:198,y:92,w:186,h:32},      // balcão/vitrines
+      {x:178,y:154,w:124,h:44},     // mesa das cestas
+      {x:96,y:154,w:28,h:62},       // prateleira esquerda
+      {x:358,y:154,w:28,h:62},      // prateleira direita
+      {x:16,y:140,w:30,h:92},       // lateral esquerda
+      {x:434,y:140,w:30,h:92}],    // lateral direita
     elementos:[ {key:'coracao',x:56,y:96,h:16,anim:'pulse'} ],
     points:[{x:240,y:218,r:30,label:'Escolher a cesta',done:false,fn(){
       this.done=true; escolherCesta();
@@ -2617,7 +2691,7 @@ function startFase8(){
     obj:'Fase 8/8 · Floricultura: entre',
     critters:[{kind:'butterfly',img:'borboletaAmarela',x:200,y:96,area:[40,440,60,170]},
               {kind:'butterfly',img:'borboletaRosa',x:340,y:80,area:[40,440,56,160]}],
-    solids:[{x:16,y:196,w:216,h:42},{x:322,y:196,w:66,h:40},{x:392,y:188,w:76,h:48}],
+    solids:[{x:28,y:204,w:196,h:28},{x:332,y:204,w:48,h:26},{x:402,y:196,w:56,h:36}],
     points:[{x:288,y:242,r:24,entrar:true,label:'Entrar na floricultura',done:false,fn(){
       this.done=true;
       enterDoor(288,244,()=>interiorFase8(),'up');
@@ -2627,15 +2701,15 @@ function interiorFase8(){
   walkScene({ bg:bgFlores(), px:232, py:242, dir:'up', bounds:[20,446,72,250], charScale:1.24,
     obj:'Fase 8/8 · Monte o buquê',
     solids:[
-      {x:78,y:44,w:124,h:46},       // bancada janela esquerda
-      {x:214,y:36,w:66,h:58},       // estante central
-      {x:292,y:44,w:124,h:46},      // bancada janela direita
-      {x:80,y:96,w:122,h:52},       // mesa de montagem
-      {x:268,y:94,w:118,h:54},      // balcão/caixa
-      {x:58,y:176,w:152,h:52},      // baldes de flores esquerda
-      {x:270,y:176,w:152,h:52},     // baldes de flores direita
-      {x:8,y:150,w:42,h:96},
-      {x:430,y:150,w:42,h:96}],
+      {x:88,y:52,w:106,h:34},       // bancada janela esquerda
+      {x:224,y:44,w:48,h:42},       // estante central
+      {x:302,y:52,w:106,h:34},      // bancada janela direita
+      {x:92,y:104,w:100,h:38},      // mesa de montagem
+      {x:280,y:102,w:100,h:40},     // balcão/caixa
+      {x:70,y:184,w:132,h:36},      // baldes de flores esquerda
+      {x:282,y:184,w:132,h:36},     // baldes de flores direita
+      {x:16,y:158,w:30,h:84},
+      {x:434,y:158,w:30,h:84}],
     critters:[{kind:'butterfly',img:'borboletaAzul',x:360,y:96,area:[40,440,64,180]},
               {kind:'butterfly',img:'borboletaRosa',x:150,y:110,area:[40,440,70,190]}],
     points:[{x:240,y:164,r:30,label:'Escolher as flores',done:false,fn(){
@@ -2793,9 +2867,9 @@ function startEntrega(){
     critters:[{kind:'butterfly',img:'borboletaRosa',x:150,y:170,area:[60,420,140,220]},
               {kind:'butterfly',img:'borboletaAmarela',x:300,y:156,area:[60,420,140,220]}],
     solids:[
-      {x:44,y:196,w:52,h:26},{x:128,y:196,w:104,h:14},{x:288,y:196,w:80,h:14},
-      {x:360,y:188,w:76,h:30},{x:150,y:222,w:26,h:24},
-      {x:0,y:232,w:196,h:38},{x:284,y:232,w:100,h:38},{x:388,y:220,w:56,h:36}],
+      {x:54,y:202,w:32,h:16},{x:138,y:202,w:84,h:8},{x:298,y:202,w:60,h:8},
+      {x:372,y:196,w:52,h:18},{x:158,y:228,w:14,h:16},
+      {x:0,y:232,w:196,h:18},{x:284,y:232,w:100,h:18},{x:398,y:228,w:40,h:22}],
     drawExtra:(t)=>{ drawCar(408,238,Math.PI/2,'cinza',0.92);
       if(entregue&&Math.sin(t*4)>0.1) heart(240,168+Math.sin(t*3)*3,14); },
     points:[{x:240,y:210,r:28,entrar:true,label:'Entregar na porta da casa dela',done:false,fn(){
